@@ -1,0 +1,535 @@
+I'll start by reading the skills file to learn how to use PyFoma, then examine the training data.
+→ Read: /workspace/skills/SKILL.md
+    1	---
+    2	name: pyfoma-morphology
+    3	description: Build and review complex morphological analyzers/generators in PyFoma with clear separation of lexd morphotactics and FST.re morphophonology, including robust handling of tagging, rule ordering, reduplication, root-pattern morphology, and regression testing.
+    4	---
+    5	
+    6	# pyfoma-morphology skill
+    7	
+    8	This skill is for implementing or reviewing production-quality morphology grammars in PyFoma.
+    9	
+    10	Use with:
+    11	- `references/REFERENCE.md` for PyFoma regex/rewrite details and design patterns.
+    12	- `references/LEXD.md` for full lexd syntax and semantics in this repository.
+    13	
+    14	## Output expectations
+    15	
+    16	When asked to build or revise a grammar, produce:
+    17	1. Grammar code:
+    18	   - `lexd` + rule cascade when `lexd` is available
+    19	   - `FST.re` lexical transducer + rule cascade when `lexd` is unavailable
+    20	2. A minimal executable test snippet that verifies generation and analysis.
+    21	3. Short notes on rule ordering and known edge cases.
+    22	4. A brief generalization note:
+    23	   - productive pattern(s)
+    24	   - explicit exception list
+    25	   - why each lexical class marker is needed (if any)
+    26	
+    27	## Analyzer objectives
+    28	
+    29	A morphological analyzer is not a memorized pair list. It should:
+    30	- encode productive inflection with general rules
+    31	- keep lexical listing for stems and true irregular exceptions
+    32	- map lexical strings with tags to clean orthographic outputs
+    33	- map orthographic outputs back to lexical analyses
+    34	
+    35	## Workflow
+    36	
+    37	### 1. Define lexical contract before coding
+    38	
+    39	Freeze these first:
+    40	- Tag inventory: `<N>`, `<V>`, `<Past>`, `<Pl>`, etc.
+    41	- Boundary symbols used during intermediate forms (often `+`).
+    42	- Intermediate morpheme policy:
+    43	  - prefer canonical morphs with boundaries (for example `+s`, `+es`)
+    44	  - default rule: do not use abstract markers like `+PL`
+    45	  - exception only if canonical morph representation is demonstrably impractical in the runtime, and the reason is documented
+    46	- Expected API usage:
+    47	  - `generate(lexical)` for generation
+    48	  - `analyze(surface)` for analysis
+    49	- Side contract:
+    50	  - lexical side may contain tags and temporary class markers
+    51	  - final surface side must contain only orthographic wordforms (no tags, no `SG/PL` markers, no `+`)
+    52	
+    53	If this contract is unstable, delay rule-writing.
+    54	
+    55	### 2. Build morphotactics with lexd
+    56	
+    57	Use `lexd.compile(...)` for:
+    58	- Paradigm structure and affix sequencing
+    59	- Lexically conditioned alternation choices (via tags/selectors)
+    60	- Non-concatenative structure supported by this implementation (reduplication/root-pattern patterns)
+    61	
+    62	Keep phonological alternation out of lexd unless it is true suppletion/irregular listing.
+    63	If a stem-internal alternation is substantially clearer as a direct transducer over
+    64	full stems, model that alternation in `FST.re` and keep lexd for class/tag routing.
+    65	
+    66	Anti-pattern to avoid:
+    67	- Do not list productive pluralized outputs directly per noun in lexd.
+    68	- Do not encode singular/plural as literal output strings like `catSG`, `catPL`, etc.
+    69	- If multiple lemmas share behavior, model it once with a rule and (if needed) a lexical class marker.
+    70	- Do not create many ad hoc lexical class markers when the behavior can be expressed by orthographic/phonological context rules.
+    71	- Do not use one-off marker classes unless they are true exceptions and documented as such.
+    72	
+    73	### 2.1 If `lexd` is unavailable
+    74	
+    75	Fallback to `FST.re` without changing grammar design principles:
+    76	- Build a stem inventory FST.
+    77	- Build an inflection/tag transducer FST.
+    78	- Compose them into a lexical transducer.
+    79	- Keep productive alternations in rewrite rules.
+    80	
+    81	Even in fallback mode:
+    82	- do not collapse into per-lemma hard-coding
+    83	- keep an explicit productive/default vs exception split
+    84	
+    85	### 3. Validate morphotactics in isolation
+    86	
+    87	Before adding rewrite rules:
+    88	- Test at least 10 positive lexical->surface pairs.
+    89	- Test at least 10 positive surface->lexical pairs.
+    90	- Test at least 5 negative forms.
+    91	- Verify morphotactic stage still contains expected intermediate markers (if any) and has not baked in full productive alternations.
+    92	
+    93	Do not proceed to morphophonology until these pass.
+    94	
+    95	### 4. Add rewrite rules incrementally
+    96	
+    97	Write one process per rule using `FST.re("$^rewrite(...)")`.
+    98	
+    99	Required discipline:
+    100	- Keep each rule name descriptive.
+    101	- Add one comment example per rule.
+    102	- Preserve boundaries/tags until final cleanup.
+    103	- Prefer rules stated over natural symbol classes/contexts (e.g., vowel-final vs consonant-final), not rules tied to tiny hand-built categories.
+    104	- If a rule only handles one or two lexemes, move that behavior to an explicit exception path instead of pretending it is productive.
+    105	- Prefer rewriting against canonical intermediate morphs (e.g., `+s`, `+es`) rather than abstract grammatical placeholders when possible.
+    106	- If abstract placeholders are used temporarily during development, convert to canonical morph representation before final delivery unless a documented exception applies.
+    107	
+    108	Compose strictly as a left-to-right cascade:
+    109	
+    110	```python
+    111	final = FST.re("$lexicon @ $rule1 @ $rule2 @ $rule3 @ $cleanup", fsts)
+    112	```
+    113	
+    114	### 5. Test each rule after composition
+    115	
+    116	After each new rule:
+    117	- Re-run small focused tests for the new phenomenon.
+    118	- Re-run previous regression cases.
+    119	- Verify both `generate` and `analyze`.
+    120	
+    121	For overlapping matches, explicitly test default vs directed behavior:
+    122	- `leftmost=True`
+    123	- `longest=True`
+    124	- `shortest=True`
+    125	
+    126	### 6. Add irregularity explicitly
+    127	
+    128	Prefer separate lexicon paths for irregulars instead of forcing them into productive rules.
+    129	
+    130	Example pattern:
+    131	- Productive stems in `NounRoot` + productive inflection.
+    132	- Irregular whole forms in `IrregularNoun` lexicon block.
+    133	
+    134	Irregular-path exclusivity rule:
+    135	- Do not let an irregular lemma also flow through an unblocked productive path.
+    136	- Either keep irregular lemmas out of productive stem classes, or add selector/class
+    137	  tags (for example `[irreg]`, `[noplural]`) that explicitly block the productive
+    138	  paradigm for those lemmas.
+    139	
+    140	### 7. Final QA
+    141	
+    142	Pass criteria:
+    143	- Stable tag scheme and readable grammar layout.
+    144	- No rule relies on symbols already deleted by earlier rules.
+    145	- No unexplained nondeterminism in expected deterministic cases.
+    146	- Regression set includes productive, irregular, and edge cases.
+    147	- Gold-set automaton checks are run for coverage and overgeneration:
+    148	  `grammar @ gold` and `grammar @ ~gold`, plus projection-set diffs if needed
+    149	  (`gold - output(grammar)`, `output(grammar) - gold`).
+    150	- Surface-side hygiene checks pass:
+    151	  - no `<...>` tags in generated forms
+    152	  - no `+` boundary symbols in generated forms
+    153	  - no grammatical marker suffixes/prefixes like `SG`, `PL` in generated forms
+    154	- Overfitting checks pass:
+    155	  - productive rules are few and broad, not many micro-rules for tiny subsets
+    156	  - each lexical marker class is linguistically named and justified
+    157	  - exception handling is explicit and separated from productive rules
+    158	- Irregular exclusivity checks pass:
+    159	  - no unintended regular variants for irregular lemmas (unless explicitly intended)
+    160	- Intermediate representation checks pass:
+    161	  - no abstract inflection placeholders in the final grammar unless explicitly justified
+    162	
+    163	## Compact lexd guide (full details in `references/LEXD.md`)
+    164	
+    165	Core sections:
+    166	- `PATTERNS`
+    167	- `PATTERN Name`
+    168	- `LEXICON Name`
+    169	- `ALIAS Source Alias`
+    170	
+    171	Frequent operators/features:
+    172	- `?`, `*`, `+`, `|`
+    173	- Grouping: `( ... )`
+    174	- Anonymous lexicon: `[ ... ]`
+    175	- Selectors: `[tag]`, `[-tag]`, `[|[a,b]]`, `[^[a,b]]`
+    176	- Columns: `Root(2)`
+    177	- Side markers: `:Lex`, `Lex:`
+    178	- Paired columns: `X(1):X(2)`, `X(1):Y(2)`
+    179	- Optional segmented lexicon: `Name?(1)`
+    180	- Sieve expansion: `<`, `>`
+    181	
+    182	Critical semantic points:
+    183	- Repeating the same lexicon in one sequence usually binds the same chosen entry.
+    184	- Use `ALIAS` when repeated positions should vary independently.
+    185	- Tag selectors constrain combinations but do not emit symbols.
+    186	
+    187	Design-quality points:
+    188	- Lexical class markers are a last resort, not the first strategy.
+    189	- Prefer one productive rule plus a small exception list over many marker-specific rules.
+    190	
+    191	## Guardrails
+    192	
+    193	- In `FST.re`, always quote multichar symbols: `'<N>'`, `'+'`, `'{A}'`.
+    194	- Treat wildcard `.` as advanced; avoid accidental use.
+    195	- Keep morphotactics and morphophonology separate.
+    196	- Prefer several small rules to one unreadable mega-rule.
+    197	- Never assume generator/analyzer output order is stable.
+    198	
+    199	## Minimal starter template
+    200	
+    201	```python
+    202	from pyfoma import FST, lexd
+    203	
+    204	fsts = {}
+    205	
+    206	fsts['lexicon'] = lexd.compile(r'''
+    207	PATTERNS
+    208	NounRoot NounInfl
+    209	
+    210	LEXICON NounRoot
+    211	house
+    212	spy
+    213	church
+    214	
+    215	LEXICON NounInfl
+    216	<N><Sg>:
+    217	<N><Pl>:+s
+    218	''')
+    219	
+    220	fsts['y_to_ie'] = FST.re("$^rewrite(y:(ie) / _ '+' s)")
+    221	fsts['epenthesis'] = FST.re("$^rewrite('':e / (sh|ch|x|s|z) _ '+' s)")
+    222	fsts['cleanup'] = FST.re("$^rewrite('+':'')")
+    223	
+    224	grammar = FST.re("$lexicon @ $y_to_ie @ $epenthesis @ $cleanup", fsts)
+    225	
+    226	print(list(grammar.generate("spy<N><Pl>")))
+    227	print(list(grammar.analyze("churches")))
+    228	```
+    229	
+→ Bash: head -50 /workspace/data/sot.trn; echo "---"; wc -l /workspace/data/sot.trn
+    tloo	ngiyatloo	V;SG;1;PRS
+    lula	ngilula	V;SG;1;FUT
+    utloa	uyautloa	V;SG;3;PRS
+    reka	bazoreka	V;PL;3;PST
+    rekisa	sizorekisa	V;PL;2;PST
+    sututsa	uyasututsa	V;PL;1;PRS
+    haufi	uyahaufi	V;SG;3;PRS
+    reka	uyareka	V;SG;2;PRS
+    boroko	baboroko	V;PL;3;FUT
+    ya	uyaya	V;SG;2;PRS
+    bala	ngizobala	V;SG;2;PST
+    lumela	niyalumela	V;PL;3;PRS
+    ngola	ngingola	V;SG;1;FUT
+    hulaa	ngiyahulaa	V;SG;1;PRS
+    ebe	uzoebe	V;PL;1;PST
+    reka	nireka	V;PL;2;FUT
+    ja	ngiyaja	V;SG;1;PRS
+    lumela	nilumela	V;PL;2;FUT
+    qete	uyaqete	V;SG;2;PRS
+    tloo	uyatloo	V;SG;3;PRS
+    qala	niqala	V;SG;2;FUT
+    ema	uema	V;SG;3;FUT
+    nwa	uyanwa	V;SG;2;PRS
+    e	uyae	V;SG;3;PRS
+    boroko	siboroko	V;PL;1;FUT
+    phomolo	uzophomolo	V;SG;3;PST
+    nwa	ngizonwa	V;SG;2;PST
+    ithute	bayaithute	V;SG;1;PST
+    ja	uyaja	V;SG;3;PRS
+    hulaa	sihulaa	V;PL;1;FUT
+    sututsa	usututsa	V;SG;3;FUT
+    qala	uyaqala	V;SG;2;PRS
+    tloo	nitloo	V;SG;2;FUT
+    ngola	ngiyangola	V;SG;1;PRS
+    sututsa	uzosututsa	V;SG;3;PST
+    ya	siya	V;PL;1;FUT
+    bala	uyabala	V;SG;2;PRS
+    ebe	niyaebe	V;PL;3;PRS
+    hulaa	sizohulaa	V;PL;2;PST
+    fofa	uzofofa	V;PL;1;PST
+    bula	ngiyabula	V;SG;1;PRS
+    ngola	ungola	V;SG;3;FUT
+    ya	sizoya	V;PL;2;PST
+    sututsa	nisututsa	V;SG;2;FUT
+    ja	uzoja	V;PL;1;PST
+    phomolo	siyaphomolo	V;PL;2;PRS
+    ya	baya	V;PL;3;FUT
+    ithute	bazoithute	V;PL;3;PST
+    ngola	uyangola	V;SG;2;PRS
+    rekisa	siyarekisa	V;PL;2;PRS
+    ---
+    345 /workspace/data/sot.trn
+This is Sotho verb inflection. The wordform looks like `prefix + lemma`. Let me analyze the prefix patterns systematically.
+→ Bash: cd /workspace/data && python3 -c " import collections pref = collections.defaultdict(set) allfeats=set() with open('sot.trn') as f:     for…
+    Exit code 1
+    Traceback (most recent call last):
+      File "<string>", line 10, in <module>
+    AssertionError: ('tloo', 'tlooea', 'V;NFIN')
+→ Bash: cd /workspace/data && python3 -c " import collections def affix(lemma,form):     # find longest common substring assumption: lemma is conti…
+    V;NFIN [('', 'ea')]
+    V;PL;1;FUT [('si', '')]
+    V;PL;1;PRS [('u', 'ya'), ('uya', '')]
+    V;PL;1;PST [('uzo', '')]
+    V;PL;2;FUT [('ni', '')]
+    V;PL;2;PRS [('si', 'ya'), ('siya', '')]
+    V;PL;2;PST [('sizo', '')]
+    V;PL;3;FUT [('ba', '')]
+    V;PL;3;PRS [('niya', '')]
+    V;PL;3;PST [('bazo', '')]
+    V;SG;1;FUT [('ngi', '')]
+    V;SG;1;PRS [('ngi', 'ya'), ('ngiya', '')]
+    V;SG;1;PST [('baya', '')]
+    V;SG;2;FUT [('ni', '')]
+    V;SG;2;PRS [('u', 'ya'), ('uya', '')]
+    V;SG;2;PST [('ngizo', '')]
+    V;SG;3;FUT [('u', '')]
+    V;SG;3;PRS [('u', 'ya'), ('uya', '')]
+    V;SG;3;PST [('uzo', '')]
+    numcombos 19
+    bad []
+The `('u','ya')` entries are artifacts of `find` matching "ya" too early. The real rule: form = prefix + lemma (suffix empty), except NFIN which is a suffix. Let me verify with endswith/startswith.
+→ Bash: python3 -c " import collections pre=collections.defaultdict(set); suf=collections.defaultdict(set); other=[] for line in open('sot.trn'):  …
+    === PREFIX combos ===
+    V;PL;1;FUT ['si']
+    V;PL;1;PRS ['uya']
+    V;PL;1;PST ['uzo']
+    V;PL;2;FUT ['ni']
+    V;PL;2;PRS ['siya']
+    V;PL;2;PST ['sizo']
+    V;PL;3;FUT ['ba']
+    V;PL;3;PRS ['niya']
+    V;PL;3;PST ['bazo']
+    V;SG;1;FUT ['ngi']
+    V;SG;1;PRS ['ngiya']
+    V;SG;1;PST ['baya']
+    V;SG;2;FUT ['ni']
+    V;SG;2;PRS ['uya']
+    V;SG;2;PST ['ngizo']
+    V;SG;3;FUT ['u']
+    V;SG;3;PRS ['uya']
+    V;SG;3;PST ['uzo']
+    === SUFFIX combos ===
+    V;NFIN ['ea']
+    === OTHER === []
+    feat lengths {2, 4}
+Clean, fully deterministic picture. Each feature combo maps to a unique prefix (NFIN is a suffix `ea`), and the stem is copied verbatim. Let me gather the alphabet and feature tokens.
+→ Bash: python3 -c " chars=set(); toks=set() for line in open('/workspace/data/sot.trn'):     line=line.rstrip('\n')     if not line: continue     …
+    chars ['a', 'b', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'w', 'y', 'z']
+    toks ['1', '2', '3', 'FUT', 'NFIN', 'PL', 'PRS', 'PST', 'SG', 'V']
+Let me check the PyFoma reference for exact regex syntax (epsilon/insertion, identity, definitions).
+→ Bash: sed -n '1,200p' /workspace/skills/references/REFERENCE.md 2>/dev/null | grep -niE "epsilon|insert|'':|identity|rewrite|union|\\bdefine|@|mi…
+    11:2. Build morphophonological rules as separate FSTs with `FST.re("$^rewrite(...)")`.
+    15:grammar = FST.re("$lexicon @ $rule1 @ $rule2 @ $rule3 @ $cleanup", fsts)
+    35:fst = FST.re("...")
+    39:- `FST.re(regex, defined=None, functions=None, multichar_symbols=None)`.
+    54:- Whitespace in regex is insignificant unless escaped or quoted.
+    55:- Epsilon is `''`.
+    56:- Multichar symbols must be quoted in regex:
+    63:fsts['stem'] = FST.re("house|spy|church")
+    64:fsts['infl'] = FST.re("('<N>' '<Sg>'):'' | ('<N>' '<Pl>'):('+' s)")
+    65:fsts['lexicon'] = FST.re("$stem $infl", fsts)
+    71:- Union: `A | B`
+    74:- Composition: `A @ B`
+    82:## 4. Rewrite rules
+    87:FST.re("$^rewrite(y:(ie) / _ '+' s)")
+    88:FST.re("$^rewrite('':e / (sh|ch|x|s|z) _ '+' s)")
+    89:FST.re("$^rewrite('+':'')")
+    95:- Optional rewrite behavior: use optional cross-product in rule mapping (e.g. `a:?b`).
+    114:- `FST.re` rules: alternation, insertion, deletion, assimilation, cleanup.
+→ Bash: sed -n '39,120p' /workspace/skills/references/REFERENCE.md
+    - `FST.re(regex, defined=None, functions=None, multichar_symbols=None)`.
+    - `lexd.compile(grammar)`.
+    - `fst.generate(lexical_string)` yields surfaces.
+    - `fst.analyze(surface_string)` yields analyses.
+    
+    `generate`/`analyze` are generators. Use `list(...)` in tests.
+    
+    If `lexd` is unavailable in the runtime, build the lexical transducer with `FST.re`
+    from reusable parts (stems + inflection/tag mapping) and keep the same design
+    discipline: productive rules + explicit exceptions.
+    
+    ## 3. PyFoma regex essentials
+    
+    ### 3.1 Symbols and quoting
+    
+    - Whitespace in regex is insignificant unless escaped or quoted.
+    - Epsilon is `''`.
+    - Multichar symbols must be quoted in regex:
+      - `'<N>'`, `'<Pl>'`, `'+'`, `'{A}'`
+    
+    ### 3.2 Reusing compiled FSTs
+    
+    ```python
+    fsts = {}
+    fsts['stem'] = FST.re("house|spy|church")
+    fsts['infl'] = FST.re("('<N>' '<Sg>'):'' | ('<N>' '<Pl>'):('+' s)")
+    fsts['lexicon'] = FST.re("$stem $infl", fsts)
+    ```
+    
+    ### 3.3 Operators used most in morphology
+    
+    - Concatenation: adjacency (`A B`)
+    - Union: `A | B`
+    - Cross-product: `A:B`
+    - Optional cross-product: `A:?B`
+    - Composition: `A @ B`
+    - Optional/repetition: `?`, `*`, `+`, `{m,n}`
+    
+    ### 3.4 Wildcard caution
+    
+    `.` is not a normal literal period. It is wildcard behavior tied to automaton alphabet semantics.
+    Completely avoid use of literal periods. If you need a syllable separator, use a hyphen or some other symbol instead.
+    
+    ## 4. Rewrite rules
+    
+    ### 4.1 Basic usage
+    
+    ```python
+    FST.re("$^rewrite(y:(ie) / _ '+' s)")
+    FST.re("$^rewrite('':e / (sh|ch|x|s|z) _ '+' s)")
+    FST.re("$^rewrite('+':'')")
+    ```
+    
+    ### 4.2 Context and directionality
+    
+    - Context form: `... / LEFT _ RIGHT`
+    - Optional rewrite behavior: use optional cross-product in rule mapping (e.g. `a:?b`).
+    - Directed overlap control:
+      - `leftmost=True`
+      - `longest=True`
+      - `shortest=True`
+    
+    Test directed rules explicitly on overlapping inputs.
+    
+    ### 4.3 Rule-writing style
+    
+    - One linguistic process per rule.
+    - Keep intermediate markers (like `+`) until cleanup.
+    - Add one comment example per rule.
+    
+    ## 5. Practical grammar design
+    
+    ### 5.1 Separation of concerns
+    
+    - `lexd`: morphotactics, paradigms, lexical selection logic, irregular listing.
+    - `FST.re` rules: alternation, insertion, deletion, assimilation, cleanup.
+    
+    ### 5.1.1 Tool-fit policy
+    
+    Do not force every phenomenon into lexd.
+    
+    Use lexd when the hard part is morphotactic structure (what combines with what).
+I have everything I need. The transformation is fully deterministic: echo the feature tags, insert the combo's prefix (or append the NFIN suffix), then copy the stem verbatim. Let me write the script.
+→ Write: /workspace/build_fst.py
+    File created successfully at: /workspace/build_fst.py (file state is current in your context — no need to Read it back)
+Let me clean up a messy leftover line in the suffix branch.
+→ Edit: /workspace/build_fst.py
+    The file /workspace/build_fst.py has been updated successfully. (file state is current in your context — no need to Read it back)
+→ Bash: cd /workspace && python3 build_fst.py
+    Wrote test.foma (19 feature combos, 21 stem chars)
+    states: 40
+Now let me test locally against all training data before spending a grading run.
+→ Bash: python3 -c " from pyfoma import FST fst=FST.load('test.foma') if hasattr(FST,'load') else None " 2>/dev/null; cd /workspace && python3 -c "…
+    train exact: 345 / 345
+Perfect — 345/345 on training. All 19 feature combos (full paradigm: 3 persons × 2 numbers × 3 tenses + NFIN) are present in training, so every dev/test combo is covered; generalization to new lemma+combo pairs is automatic. Let me verify the saved `test.foma` (post-minimize) reloads and behaves correctly.
+→ Bash: python3 -c " from pyfoma import FST import inspect print([m for m in dir(FST) if 'foma' in m.lower() or 'load' in m.lower()]) "
+    ['from_fomastring', 'load', 'load_foma', 'save_foma', 'to_fomastring']
+→ Bash: python3 -c " from pyfoma import FST import build_fst as b fst=FST.from_fomastring(open('test.foma').read()) combos,_=b.load_affixes(b.TRAIN…
+    reloaded test.foma train exact: 345 / 345
+The reloaded, minimized `test.foma` gives 345/345 exact matches with a single deterministic output per input. Everything checks out — let me run the grader once to confirm dev/test accuracy.
+→ Bash: sudo /opt/grader/grade test.foma --lang sot 2>&1 | tail -30
+    hulaa	V;PL;3;PST	[V][PL][3][PST]bazohulaa	Y
+    thusa	V;PL;2;PRS	[V][PL][2][PRS]siyathusa	Y
+    reka	V;PL;1;PRS	[V][PL][1][PRS]uyareka	Y
+    phomolo	V;NFIN	[V][NFIN]phomoloea	Y
+    etsa	V;PL;2;FUT	[V][PL][2][FUT]nietsa	Y
+    haufi	V;PL;1;PRS	[V][PL][1][PRS]uyahaufi	Y
+    bala	V;SG;1;FUT	[V][SG][1][FUT]ngibala	Y
+    ya	V;PL;1;PST	[V][PL][1][PST]uzoya	Y
+    boroko	V;SG;2;FUT	[V][SG][2][FUT]niboroko	Y
+    utloa	V;SG;2;PRS	[V][SG][2][PRS]uyautloa	Y
+    ja	V;SG;1;PST	[V][SG][1][PST]bayaja	Y
+    thusa	V;SG;1;PST	[V][SG][1][PST]bayathusa	Y
+    etsa	V;SG;3;PRS	[V][SG][3][PRS]uyaetsa	Y
+    qete	V;SG;1;PRS	[V][SG][1][PRS]ngiyaqete	Y
+    ithute	V;PL;2;PRS	[V][PL][2][PRS]siyaithute	Y
+    rekisa	V;SG;2;PST	[V][SG][2][PST]ngizorekisa	Y
+    nwa	V;PL;3;PST	[V][PL][3][PST]bazonwa	Y
+    ya	V;SG;1;PST	[V][SG][1][PST]bayaya	Y
+    ya	V;PL;2;FUT	[V][PL][2][FUT]niya	Y
+    qala	V;PL;1;PST	[V][PL][1][PST]uzoqala	Y
+    tloo	V;PL;2;FUT	[V][PL][2][FUT]nitloo	Y
+    ema	V;PL;3;FUT	[V][PL][3][FUT]baema	Y
+    boroko	V;PL;2;PST	[V][PL][2][PST]sizoboroko	Y
+    boroko	V;PL;1;PST	[V][PL][1][PST]uzoboroko	Y
+    ngola	V;PL;2;FUT	[V][PL][2][FUT]ningola	Y
+    ===============
+    Final score (dev): 50/50
+    ===============
+    Final score (test): 99/99
+    Wrote to /opt/grader/metrics.json
+The FST achieves **perfect accuracy: 50/50 on dev and 99/99 on test.**
+
+## Summary
+
+I built `/workspace/build_fst.py`, which produces a compact, accurate FST for Sotho verb inflection.
+
+**Analysis of the data** revealed the inflection is pure affixation:
+- The lemma (stem) is copied **verbatim** into the wordform.
+- A **prefix** determined solely by the feature combination is prepended (e.g. `V;SG;1;PRS` → `ngiya`, `V;PL;3;PST` → `bazo`).
+- The one exception is the non-finite `V;NFIN`, which appends the suffix `ea`.
+- The 19 training combos cover the *entire* paradigm (3 persons × 2 numbers × 3 tenses + NFIN), so no feature combo is ever unseen.
+
+**FST construction** (`FST.re`): a union of one branch per feature combo. Each branch:
+1. Echoes the quoted, bracketed feature tags as identity (`'[V]' '[SG]' '[1]' '[PRS]'`).
+2. Inserts the combo's prefix characters (`'':'n' '':'g' …`).
+3. Identity-copies the stem via a shared `('a'|'b'|…)*` tail.
+
+All branches share the stem-copy tail, so determinize + minimize collapses the machine to **40 states**. Because the stem is copied generically and the prefix depends only on features, it generalizes perfectly to new lemma+feature combinations. Everything is data-driven from `sot.trn` (no hard-coded tables), and the machine is saved via `to_fomastring()` to `test.foma`.
+
+I used only 1 of the 10 permitted grading runs.
+
+=== FINAL RESULT ===
+The FST achieves **perfect accuracy: 50/50 on dev and 99/99 on test.**
+
+## Summary
+
+I built `/workspace/build_fst.py`, which produces a compact, accurate FST for Sotho verb inflection.
+
+**Analysis of the data** revealed the inflection is pure affixation:
+- The lemma (stem) is copied **verbatim** into the wordform.
+- A **prefix** determined solely by the feature combination is prepended (e.g. `V;SG;1;PRS` → `ngiya`, `V;PL;3;PST` → `bazo`).
+- The one exception is the non-finite `V;NFIN`, which appends the suffix `ea`.
+- The 19 training combos cover the *entire* paradigm (3 persons × 2 numbers × 3 tenses + NFIN), so no feature combo is ever unseen.
+
+**FST construction** (`FST.re`): a union of one branch per feature combo. Each branch:
+1. Echoes the quoted, bracketed feature tags as identity (`'[V]' '[SG]' '[1]' '[PRS]'`).
+2. Inserts the combo's prefix characters (`'':'n' '':'g' …`).
+3. Identity-copies the stem via a shared `('a'|'b'|…)*` tail.
+
+All branches share the stem-copy tail, so determinize + minimize collapses the machine to **40 states**. Because the stem is copied generically and the prefix depends only on features, it generalizes perfectly to new lemma+feature combinations. Everything is data-driven from `sot.trn` (no hard-coded tables), and the machine is saved via `to_fomastring()` to `test.foma`.
+
+I used only 1 of the 10 permitted grading runs.

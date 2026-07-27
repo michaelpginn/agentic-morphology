@@ -1,0 +1,50 @@
+[
+    {
+        "it": 0,
+        "num_states": 13,
+        "dev": 1.0,
+        "test": 0.9375
+    },
+    {
+        "it": 1,
+        "num_states": 13,
+        "dev": 1.0,
+        "test": 0.9375
+    },
+    {
+        "it": 2,
+        "num_states": 12,
+        "dev": 1.0,
+        "test": 0.9375
+    },
+    {
+        "it": 3,
+        "num_states": 15,
+        "dev": 1.0,
+        "test": 0.9375
+    },
+    {
+        "it": 4,
+        "num_states": 10,
+        "dev": 1.0,
+        "test": 0.9375
+    },
+    {
+        "it": 5,
+        "num_states": 7,
+        "dev": 1.0,
+        "test": 0.9375
+    },
+    {
+        "it": 6,
+        "num_states": 10,
+        "dev": 1.0,
+        "test": 0.9375
+    },
+    {
+        "it": 7,
+        "num_states": 10,
+        "dev": 1.0,
+        "test": 0.9375
+    }
+]

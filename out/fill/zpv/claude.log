@@ -1,0 +1,1412 @@
+I'll start by reading the skills documentation and examining the training data.
+→ Read: /workspace/skills/SKILL.md
+    1	---
+    2	name: pyfoma-morphology
+    3	description: Build and review complex morphological analyzers/generators in PyFoma with clear separation of lexd morphotactics and FST.re morphophonology, including robust handling of tagging, rule ordering, reduplication, root-pattern morphology, and regression testing.
+    4	---
+    5	
+    6	# pyfoma-morphology skill
+    7	
+    8	This skill is for implementing or reviewing production-quality morphology grammars in PyFoma.
+    9	
+    10	Use with:
+    11	- `references/REFERENCE.md` for PyFoma regex/rewrite details and design patterns.
+    12	- `references/LEXD.md` for full lexd syntax and semantics in this repository.
+    13	
+    14	## Output expectations
+    15	
+    16	When asked to build or revise a grammar, produce:
+    17	1. Grammar code:
+    18	   - `lexd` + rule cascade when `lexd` is available
+    19	   - `FST.re` lexical transducer + rule cascade when `lexd` is unavailable
+    20	2. A minimal executable test snippet that verifies generation and analysis.
+    21	3. Short notes on rule ordering and known edge cases.
+    22	4. A brief generalization note:
+    23	   - productive pattern(s)
+    24	   - explicit exception list
+    25	   - why each lexical class marker is needed (if any)
+    26	
+    27	## Analyzer objectives
+    28	
+    29	A morphological analyzer is not a memorized pair list. It should:
+    30	- encode productive inflection with general rules
+    31	- keep lexical listing for stems and true irregular exceptions
+    32	- map lexical strings with tags to clean orthographic outputs
+    33	- map orthographic outputs back to lexical analyses
+    34	
+    35	## Workflow
+    36	
+    37	### 1. Define lexical contract before coding
+    38	
+    39	Freeze these first:
+    40	- Tag inventory: `<N>`, `<V>`, `<Past>`, `<Pl>`, etc.
+    41	- Boundary symbols used during intermediate forms (often `+`).
+    42	- Intermediate morpheme policy:
+    43	  - prefer canonical morphs with boundaries (for example `+s`, `+es`)
+    44	  - default rule: do not use abstract markers like `+PL`
+    45	  - exception only if canonical morph representation is demonstrably impractical in the runtime, and the reason is documented
+    46	- Expected API usage:
+    47	  - `generate(lexical)` for generation
+    48	  - `analyze(surface)` for analysis
+    49	- Side contract:
+    50	  - lexical side may contain tags and temporary class markers
+    51	  - final surface side must contain only orthographic wordforms (no tags, no `SG/PL` markers, no `+`)
+    52	
+    53	If this contract is unstable, delay rule-writing.
+    54	
+    55	### 2. Build morphotactics with lexd
+    56	
+    57	Use `lexd.compile(...)` for:
+    58	- Paradigm structure and affix sequencing
+    59	- Lexically conditioned alternation choices (via tags/selectors)
+    60	- Non-concatenative structure supported by this implementation (reduplication/root-pattern patterns)
+    61	
+    62	Keep phonological alternation out of lexd unless it is true suppletion/irregular listing.
+    63	If a stem-internal alternation is substantially clearer as a direct transducer over
+    64	full stems, model that alternation in `FST.re` and keep lexd for class/tag routing.
+    65	
+    66	Anti-pattern to avoid:
+    67	- Do not list productive pluralized outputs directly per noun in lexd.
+    68	- Do not encode singular/plural as literal output strings like `catSG`, `catPL`, etc.
+    69	- If multiple lemmas share behavior, model it once with a rule and (if needed) a lexical class marker.
+    70	- Do not create many ad hoc lexical class markers when the behavior can be expressed by orthographic/phonological context rules.
+    71	- Do not use one-off marker classes unless they are true exceptions and documented as such.
+    72	
+    73	### 2.1 If `lexd` is unavailable
+    74	
+    75	Fallback to `FST.re` without changing grammar design principles:
+    76	- Build a stem inventory FST.
+    77	- Build an inflection/tag transducer FST.
+    78	- Compose them into a lexical transducer.
+    79	- Keep productive alternations in rewrite rules.
+    80	
+    81	Even in fallback mode:
+    82	- do not collapse into per-lemma hard-coding
+    83	- keep an explicit productive/default vs exception split
+    84	
+    85	### 3. Validate morphotactics in isolation
+    86	
+    87	Before adding rewrite rules:
+    88	- Test at least 10 positive lexical->surface pairs.
+    89	- Test at least 10 positive surface->lexical pairs.
+    90	- Test at least 5 negative forms.
+    91	- Verify morphotactic stage still contains expected intermediate markers (if any) and has not baked in full productive alternations.
+    92	
+    93	Do not proceed to morphophonology until these pass.
+    94	
+    95	### 4. Add rewrite rules incrementally
+    96	
+    97	Write one process per rule using `FST.re("$^rewrite(...)")`.
+    98	
+    99	Required discipline:
+    100	- Keep each rule name descriptive.
+    101	- Add one comment example per rule.
+    102	- Preserve boundaries/tags until final cleanup.
+    103	- Prefer rules stated over natural symbol classes/contexts (e.g., vowel-final vs consonant-final), not rules tied to tiny hand-built categories.
+    104	- If a rule only handles one or two lexemes, move that behavior to an explicit exception path instead of pretending it is productive.
+    105	- Prefer rewriting against canonical intermediate morphs (e.g., `+s`, `+es`) rather than abstract grammatical placeholders when possible.
+    106	- If abstract placeholders are used temporarily during development, convert to canonical morph representation before final delivery unless a documented exception applies.
+    107	
+    108	Compose strictly as a left-to-right cascade:
+    109	
+    110	```python
+    111	final = FST.re("$lexicon @ $rule1 @ $rule2 @ $rule3 @ $cleanup", fsts)
+    112	```
+    113	
+    114	### 5. Test each rule after composition
+    115	
+    116	After each new rule:
+    117	- Re-run small focused tests for the new phenomenon.
+    118	- Re-run previous regression cases.
+    119	- Verify both `generate` and `analyze`.
+    120	
+    121	For overlapping matches, explicitly test default vs directed behavior:
+    122	- `leftmost=True`
+    123	- `longest=True`
+    124	- `shortest=True`
+    125	
+    126	### 6. Add irregularity explicitly
+    127	
+    128	Prefer separate lexicon paths for irregulars instead of forcing them into productive rules.
+    129	
+    130	Example pattern:
+    131	- Productive stems in `NounRoot` + productive inflection.
+    132	- Irregular whole forms in `IrregularNoun` lexicon block.
+    133	
+    134	Irregular-path exclusivity rule:
+    135	- Do not let an irregular lemma also flow through an unblocked productive path.
+    136	- Either keep irregular lemmas out of productive stem classes, or add selector/class
+    137	  tags (for example `[irreg]`, `[noplural]`) that explicitly block the productive
+    138	  paradigm for those lemmas.
+    139	
+    140	### 7. Final QA
+    141	
+    142	Pass criteria:
+    143	- Stable tag scheme and readable grammar layout.
+    144	- No rule relies on symbols already deleted by earlier rules.
+    145	- No unexplained nondeterminism in expected deterministic cases.
+    146	- Regression set includes productive, irregular, and edge cases.
+    147	- Gold-set automaton checks are run for coverage and overgeneration:
+    148	  `grammar @ gold` and `grammar @ ~gold`, plus projection-set diffs if needed
+    149	  (`gold - output(grammar)`, `output(grammar) - gold`).
+    150	- Surface-side hygiene checks pass:
+    151	  - no `<...>` tags in generated forms
+    152	  - no `+` boundary symbols in generated forms
+    153	  - no grammatical marker suffixes/prefixes like `SG`, `PL` in generated forms
+    154	- Overfitting checks pass:
+    155	  - productive rules are few and broad, not many micro-rules for tiny subsets
+    156	  - each lexical marker class is linguistically named and justified
+    157	  - exception handling is explicit and separated from productive rules
+    158	- Irregular exclusivity checks pass:
+    159	  - no unintended regular variants for irregular lemmas (unless explicitly intended)
+    160	- Intermediate representation checks pass:
+    161	  - no abstract inflection placeholders in the final grammar unless explicitly justified
+    162	
+    163	## Compact lexd guide (full details in `references/LEXD.md`)
+    164	
+    165	Core sections:
+    166	- `PATTERNS`
+    167	- `PATTERN Name`
+    168	- `LEXICON Name`
+    169	- `ALIAS Source Alias`
+    170	
+    171	Frequent operators/features:
+    172	- `?`, `*`, `+`, `|`
+    173	- Grouping: `( ... )`
+    174	- Anonymous lexicon: `[ ... ]`
+    175	- Selectors: `[tag]`, `[-tag]`, `[|[a,b]]`, `[^[a,b]]`
+    176	- Columns: `Root(2)`
+    177	- Side markers: `:Lex`, `Lex:`
+    178	- Paired columns: `X(1):X(2)`, `X(1):Y(2)`
+    179	- Optional segmented lexicon: `Name?(1)`
+    180	- Sieve expansion: `<`, `>`
+    181	
+    182	Critical semantic points:
+    183	- Repeating the same lexicon in one sequence usually binds the same chosen entry.
+    184	- Use `ALIAS` when repeated positions should vary independently.
+    185	- Tag selectors constrain combinations but do not emit symbols.
+    186	
+    187	Design-quality points:
+    188	- Lexical class markers are a last resort, not the first strategy.
+    189	- Prefer one productive rule plus a small exception list over many marker-specific rules.
+    190	
+    191	## Guardrails
+    192	
+    193	- In `FST.re`, always quote multichar symbols: `'<N>'`, `'+'`, `'{A}'`.
+    194	- Treat wildcard `.` as advanced; avoid accidental use.
+    195	- Keep morphotactics and morphophonology separate.
+    196	- Prefer several small rules to one unreadable mega-rule.
+    197	- Never assume generator/analyzer output order is stable.
+    198	
+    199	## Minimal starter template
+    200	
+    201	```python
+    202	from pyfoma import FST, lexd
+    203	
+    204	fsts = {}
+    205	
+    206	fsts['lexicon'] = lexd.compile(r'''
+    207	PATTERNS
+    208	NounRoot NounInfl
+    209	
+    210	LEXICON NounRoot
+    211	house
+    212	spy
+    213	church
+    214	
+    215	LEXICON NounInfl
+    216	<N><Sg>:
+    217	<N><Pl>:+s
+    218	''')
+    219	
+    220	fsts['y_to_ie'] = FST.re("$^rewrite(y:(ie) / _ '+' s)")
+    221	fsts['epenthesis'] = FST.re("$^rewrite('':e / (sh|ch|x|s|z) _ '+' s)")
+    222	fsts['cleanup'] = FST.re("$^rewrite('+':'')")
+    223	
+    224	grammar = FST.re("$lexicon @ $y_to_ie @ $epenthesis @ $cleanup", fsts)
+    225	
+    226	print(list(grammar.generate("spy<N><Pl>")))
+    227	print(list(grammar.analyze("churches")))
+    228	```
+    229	
+→ Bash: head -50 /workspace/data/zpv.trn; echo "---TOTAL LINES---"; wc -l /workspace/data/zpv.trn
+    dxaʔ	txâʔ	V;POT
+    u+zu	gúzu	V;POT
+    zu	rzu	V;HAB
+    bwĭ	gulĭ	V;PFV
+    u+ldaˀatsi	gúldaˀatsi	V;POT
+    dzhitshi	tshĭtshi	V;POT
+    na	gína	V;POT
+    răʔa	birăʔa	V;PFV
+    gĭʔi	rgĭʔi	V;HAB
+    u+kidzí	rukidzí	V;HAB
+    u+s+iăka	rusiăka	V;HAB
+    dziiˀba	gudziiˀba	V;PFV
+    iăka	dxîăka	V;POT
+    u+la	rula	V;HAB
+    u+txiˀidzhu	gútxiˀidzhu	V;POT
+    atxi	gâtxi	V;POT
+    diiˀdzhi	rdiiˀdzhi	V;HAB
+    a+tăʔa	ratăʔa	V;HAB
+    îˀi	dxîˀi	V;POT
+    a+zaaˀ	razaaˀ	V;HAB
+    taˀa=nĭku	bitaˀa=nĭku	V;PFV
+    u+sházhí	gúsházhí	V;POT
+    u+kidzí	gúkidzí	V;POT
+    atshí	ratshi	V;HAB
+    usha	rusha	V;HAB
+    bwĕza	gulĕza	V;PFV
+    u+kăʔa	rukăʔa	V;HAB
+    u+tshibi	gútshibi	V;POT
+    za	rza	V;HAB
+    u+tooˀ	gútooˀ	V;POT
+    dxiˀida	txîˀida	V;POT
+    u+txiˀibí	rutxiˀibí	V;HAB
+    guuˀ	kŭuˀ	V;POT
+    u+sa+dubi	rusadubi	V;HAB
+    u+kwaˀan	bakwaˀan	V;PFV
+    inn	rinn	V;HAB
+    ropá	rropá	V;HAB
+    baaˀba	bibaaˀba	V;PFV
+    u+sa+g+uaˀa	gúsaguaˀa	V;POT
+    u+shiˀidxi	bashiˀidxi	V;PFV
+    u+z+aˀa	bazaˀa	V;PFV
+    u+sa+g+uˀun	rusaguˀun	V;HAB
+    gin	rgin	V;HAB
+    dxĭnn	txĭnn	V;POT
+    u+dzhuˀuyi	gúdzhuˀuyi	V;POT
+    ieˀedu	rieˀedu	V;HAB
+    u+sa	rusa	V;HAB
+    a+lasa	gálasa	V;POT
+    inn	dxînn	V;POT
+    zudzi	rzudzi	V;HAB
+    ---TOTAL LINES---
+    805 /workspace/data/zpv.trn
+→ Bash: cd /workspace/data; echo "=== Feature distribution ==="; cut -f3 zpv.trn | sort | uniq -c; echo; echo "=== how many unique lemmas ==="; cut…
+    === Feature distribution ===
+        273 V;HAB
+        264 V;PFV
+        268 V;POT
+    
+    === how many unique lemmas ===
+    369
+    === how many unique lemma+feat ===
+    805
+→ Bash: cd /workspace/data; echo "=== lemmas appearing 3 times ==="; awk -F'\t' '{print $1}' zpv.trn | sort | uniq -c | sort -rn | head -20
+    === lemmas appearing 3 times ===
+          3 ñiˀi
+          3 zudzi
+          3 zu
+          3 zobá
+          3 zinn
+          3 zidzi
+          3 zhătxi
+          3 zhăla
+          3 zeʔ
+          3 zaˀabí
+          3 zaˀabi/zaˀabi=tĕ
+          3 za=lo
+          3 za
+          3 yuuˀ=tĕ
+          3 yoˀoba
+          3 yaˀazi
+          3 yaˀadzhu
+          3 uˀulda
+          3 uʔă
+          3 uuˀdzhi
+→ Bash: cd /workspace/data; for l in "zu" "zudzi" "zobá" "zinn" "zidzi" "za" "ñiˀi" "zeʔ"; do echo "=== $l ==="; awk -F'\t' -v L="$l" '$1==L' zpv.t…
+    === zu ===
+    zu	rzu	V;HAB
+    zu	sû	V;POT
+    zu	guzu	V;PFV
+    === zudzi ===
+    zudzi	rzudzi	V;HAB
+    zudzi	sŭdzi	V;POT
+    zudzi	guzudzi	V;PFV
+    === zobá ===
+    zobá	guzobá	V;PFV
+    zobá	rzobá	V;HAB
+    zobá	sŏbá	V;POT
+    === zinn ===
+    zinn	rzinn	V;HAB
+    zinn	guzinn	V;PFV
+    zinn	sĭnn	V;POT
+    === zidzi ===
+    zidzi	guzidzi	V;PFV
+    zidzi	sîdzi	V;POT
+    zidzi	rzidzi	V;HAB
+    === za ===
+    za	rza	V;HAB
+    za	guza	V;PFV
+    za	să	V;POT
+    === ñiˀi ===
+    ñiˀi	guñiˀi	V;PFV
+    ñiˀi	rñiˀi	V;HAB
+    ñiˀi	gíñiˀi	V;POT
+    === zeʔ ===
+    zeʔ	rzeʔ	V;HAB
+    zeʔ	bizeʔ	V;PFV
+    zeʔ	gízeʔ	V;POT
+→ Bash: cd /workspace/data; echo "=== lemmas WITH + ==="; grep -c '+' zpv.trn; echo "=== lemmas WITHOUT + ==="; grep -vc '+' zpv.trn; echo; echo "=…
+    === lemmas WITH + ===
+    329
+    === lemmas WITHOUT + ===
+    476
+    
+    === prefix patterns in lemma (before first +) ===
+        254 u
+         75 a
+→ Bash: cd /workspace/data; python3 -c " import collections rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] # classify lemm…
+    ('V;HAB', 'a+') 23
+    ('V;HAB', 'none') 161
+    ('V;HAB', 'u+') 89
+    ('V;PFV', 'a+') 27
+    ('V;PFV', 'none') 151
+    ('V;PFV', 'u+') 86
+    ('V;POT', 'a+') 25
+    ('V;POT', 'none') 164
+    ('V;POT', 'u+') 79
+→ Bash: cd /workspace/data; python3 -c " import collections rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] def cls(lem):  …
+    === V;HAB none ===
+    'zu' 'rzu'
+    'gĭʔi' 'rgĭʔi'
+    'diiˀdzhi' 'rdiiˀdzhi'
+    'atshí' 'ratshi'
+    'usha' 'rusha'
+    'za' 'rza'
+    'inn' 'rinn'
+    'ropá' 'rropá'
+    'gin' 'rgin'
+    'ieˀedu' 'rieˀedu'
+    'zudzi' 'rzudzi'
+    'bishi' 'rbishi'
+    === V;HAB u+ ===
+    'u+kidzí' 'rukidzí'
+    'u+s+iăka' 'rusiăka'
+    'u+la' 'rula'
+    'u+kăʔa' 'rukăʔa'
+    'u+txiˀibí' 'rutxiˀibí'
+    'u+sa+dubi' 'rusadubi'
+    'u+sa+g+uˀun' 'rusaguˀun'
+    'u+sa' 'rusa'
+    'u+ñitxi' 'ruñitxi'
+    'u+ldaˀatsi' 'ruldaˀatsi'
+    'u+s+iela' 'rusiela'
+    'u+s+iunga' 'rusiunga'
+    === V;HAB a+ ===
+    'a+tăʔa' 'ratăʔa'
+    'a+zaaˀ' 'razaaˀ'
+    'a+rooˀ' 'rarooˀ'
+    'a+bwidzhi' 'rabwidzhi'
+    'a+gaˀald=yu' 'ragaˀald=yu'
+    'a+byetxi=garĭ' 'rabyetxi=garĭ'
+    'a+ldaʔ' 'raldaʔ'
+    'a+dyăʔa' 'radyăʔa'
+    'a+găaˀ' 'ragăaˀ'
+    'a+ntxĕ' 'rantxĕ'
+    'a+zhuˀuyi' 'razhuˀuyi'
+    'a+zhunga' 'razhunga'
+    === V;PFV none ===
+    'bwĭ' 'gulĭ'
+    'răʔa' 'birăʔa'
+    'dziiˀba' 'gudziiˀba'
+    'taˀa=nĭku' 'bitaˀa=nĭku'
+    'bwĕza' 'gulĕza'
+    'baaˀba' 'bibaaˀba'
+    'biˀiyi' 'gubiˀiyi'
+    'atxi' 'gutxi'
+    'ieˀe' 'bieˀe'
+    'asi' 'guta=zhgasi'
+    'dzhitshi' 'gudzhitshi'
+    'dxipa' 'gudxipa'
+    === V;PFV u+ ===
+    'u+kwaˀan' 'bakwaˀan'
+    'u+shiˀidxi' 'bashiˀidxi'
+    'u+z+aˀa' 'bazaˀa'
+    'u+laˀaga' 'balaˀaga'
+    'u+kaˀatsi' 'bakaˀatsi'
+    'u+roˀoba' 'baroˀoba'
+    'u+siˀidzhi' 'basiˀidzhi'
+    'u+zûˀu=zhibi' 'bazûˀu=zhibi'
+    'u+s+iă' 'basiă'
+    'u+laʔ' 'balaʔ'
+    'u+tshibi' 'batshibi'
+    'u+sidzi' 'basidzi'
+    === V;PFV a+ ===
+    'a+dyăʔa' 'badyăʔa'
+    'a+bann' 'babann'
+    'a+shadzi' 'bashadzi'
+    'a+tasa' 'batasa'
+    'a+bidzi' 'babidzi'
+    'a+riaʔ' 'bariaʔ'
+    'a+lasa' 'balasa'
+    'a+za' 'baza'
+    'a+ldâʔ' 'baldâʔ'
+    'a+bĭiˀ' 'babĭiˀ'
+    'a+guʔla' 'baguʔla'
+    'a+doˀoba' 'badoˀoba'
+    === V;POT none ===
+    'dxaʔ' 'txâʔ'
+    'dzhitshi' 'tshĭtshi'
+    'na' 'gína'
+    'iăka' 'dxîăka'
+    'atxi' 'gâtxi'
+    'îˀi' 'dxîˀi'
+    'dxiˀida' 'txîˀida'
+    'guuˀ' 'kŭuˀ'
+    'dxĭnn' 'txĭnn'
+    'inn' 'dxînn'
+    'zhăla' 'gízhăla'
+    'ioʔ' 'dxîoʔ'
+    === V;POT u+ ===
+    'u+zu' 'gúzu'
+    'u+ldaˀatsi' 'gúldaˀatsi'
+    'u+txiˀidzhu' 'gútxiˀidzhu'
+    'u+sházhí' 'gúsházhí'
+    'u+kidzí' 'gúkidzí'
+    'u+tshibi' 'gútshibi'
+    'u+tooˀ' 'gútooˀ'
+    'u+sa+g+uaˀa' 'gúsaguaˀa'
+    'u+dzhuˀuyi' 'gúdzhuˀuyi'
+    'u+sa+dzhaga' 'gúsadzhaga'
+    'u+luˀuyi' 'gúluˀuyi'
+    'u+shiˀidxi' 'gúshiˀidxi'
+    === V;POT a+ ===
+    'a+lasa' 'gálasa'
+    'a+ra' 'gára'
+    'a+dubi' 'gádubi'
+    'a+shadzi' 'gáshadzi'
+    'a+bwĕʔe' 'gábwĕʔe'
+    'a+zhunga' 'gázhunga'
+    'a+dziiˀn' 'gádziiˀn'
+    'a+riaʔ' 'gáriaʔ'
+    'a+dzhiiˀ' 'gádzhiiˀ'
+    'a+diʔtshí' 'gádiʔtshí'
+    'a+ldaʔ' 'gáldaʔ'
+    'a+tădzhu' 'gátădzhu'
+→ Bash: cd /workspace/data; python3 -c " rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] def cls(lem):     if lem.startswit…
+    ('V;HAB', 'a+') 23 / 23
+    ('V;HAB', 'none') 159 / 161
+    ('V;HAB', 'u+') 88 / 89
+    ('V;PFV', 'a+') 27 / 27
+    ('V;PFV', 'none') 0 / 151
+    ('V;PFV', 'u+') 81 / 86
+    ('V;POT', 'a+') 25 / 25
+    ('V;POT', 'none') 0 / 164
+    ('V;POT', 'u+') 74 / 79
+→ Bash: cd /workspace/data; python3 -c " rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] def cls(lem):     if lem.startswit…
+          1 PFX+ 'guy' 'uʔla'
+          1 PFX+ 'guy' 'uuˀdzhi'
+          1 PFX+ 'guy' 'usha'
+          1 PFX+ 'guta=zhg' 'asi'
+          1 PFX+ 'gud' 'awu'
+          1 PFX+ 'gu' 'ñiˀi'
+          1 PFX+ 'gu' 'zudzi'
+          1 PFX+ 'gu' 'zu=kă'
+          1 PFX+ 'gu' 'zu'
+          1 PFX+ 'gu' 'zobá'
+          1 PFX+ 'gu' 'zinn'
+          1 PFX+ 'gu' 'zidzi'
+          1 PFX+ 'gu' 'zhuuˀn'
+          1 PFX+ 'gu' 'zaˀabi/zaˀabi=tĕ'
+          1 PFX+ 'gu' 'zaˀabi'
+          1 PFX+ 'gu' 'za=lo'
+          1 PFX+ 'gu' 'za'
+          1 PFX+ 'gu' 'yuuˀ=tĕ'
+          1 PFX+ 'gu' 'yaˀazi'
+          1 PFX+ 'gu' 'yaˀa=lo'
+          1 PFX+ 'gu' 'yaˀa'
+          1 PFX+ 'gu' 'yasa'
+          1 PFX+ 'gu' 'yapi'
+          1 PFX+ 'gu' 'tĕsa'
+          1 PFX+ 'gu' 'tăpi'
+          1 PFX+ 'gu' 'taˀadzhu'
+          1 PFX+ 'gu' 'shătxi'
+          1 PFX+ 'gu' 'shăla'
+          1 PFX+ 'gu' 'shiʔ'
+          1 PFX+ 'gu' 'sheʔla'
+          1 PFX+ 'gu' 'roˀobá'
+          1 PFX+ 'gu' 'năba'
+          1 PFX+ 'gu' 'na'
+          1 PFX+ 'gu' 'lăaˀa'
+          1 PFX+ 'gu' 'luzha'
+          1 PFX+ 'gu' 'laʔ'
+          1 PFX+ 'gu' 'lata'
+          1 PFX+ 'gu' 'ka'
+          1 PFX+ 'gu' 'dzita'
+          1 PFX+ 'gu' 'dziiˀba'
+          1 PFX+ 'gu' 'dzibi'
+          1 PFX+ 'gu' 'dzhitshi'
+          1 PFX+ 'gu' 'dxĭnn'
+          1 PFX+ 'gu' 'dxiˀizhu'
+          1 PFX+ 'gu' 'dxiˀida'
+          1 PFX+ 'gu' 'dxiˀibi'
+          1 PFX+ 'gu' 'dxiʔn'
+          1 PFX+ 'gu' 'dxishi'
+          1 PFX+ 'gu' 'dxipa'
+          1 PFX+ 'gu' 'dxibá'
+          1 PFX+ 'gu' 'dusha'
+          1 PFX+ 'gu' 'dooˀ'
+          1 PFX+ 'gu' 'diiˀdzhi'
+          1 PFX+ 'gu' 'biˀiyi'
+          1 PFX+ 'gu' 'biyi'
+          1 PFX+ 'gu' 'bidzi'
+          1 PFX+ 'gu' 'ban'
+          1 PFX+ 'gu' 'asa'
+          1 PFX+ 'gu' 'alá'
+          1 PFX+ 'gu' 'aldă'
+→ Bash: cd /workspace/data; python3 -c " rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] def none(lem): return not lem.star…
+    ============== V;PFV
+    pure-prefix cases by prefix: {'gu': 57, 'bi': 41, 'b': 20, 'guy': 3, 'guta=zhg': 1, 'gud': 1, 'bwiʔă/b': 1}
+    stem-change cases: 27 / 151
+    ============== V;POT
+    pure-prefix cases by prefix: {'gí': 64, 'dx': 1}
+    stem-change cases: 99 / 164
+→ Bash: cd /workspace/data; python3 -c " from collections import defaultdict rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()…
+    'zu' PFV= 'guzu' POT= 'sû' HAB= 'rzu'
+    'dzhitshi' PFV= 'gudzhitshi' POT= 'tshĭtshi' HAB= 'rdzhitshi'
+    'na' PFV= 'guna' POT= 'gína' HAB= 'rna'
+    'dziiˀba' PFV= 'gudziiˀba' POT= 'tsĭba' HAB= 'rdziiˀba'
+    'iăka' PFV= 'biăka' POT= 'dxîăka' HAB= None
+    'atxi' PFV= 'gutxi' POT= 'gâtxi' HAB= 'ratxi'
+    'diiˀdzhi' PFV= 'gudiiˀdzhi' POT= 'tĭdzhi' HAB= 'rdiiˀdzhi'
+    'usha' PFV= 'guyusha' POT= 'gûsha' HAB= 'rusha'
+    'bwĕza' PFV= 'gulĕza' POT= 'kweză' HAB= None
+    'za' PFV= 'guza' POT= 'să' HAB= 'rza'
+    'dxiˀida' PFV= 'gudxiˀida' POT= 'txîˀida' HAB= None
+    'guuˀ' PFV= 'guluuˀ' POT= 'kŭuˀ' HAB= None
+    'inn' PFV= 'binn' POT= 'dxînn' HAB= 'rinn'
+    'gin' PFV= 'bigin' POT= 'gígin' HAB= 'rgin'
+    'dxĭnn' PFV= 'gudxĭnn' POT= 'txĭnn' HAB= 'rdxĭnn'
+    'zudzi' PFV= 'guzudzi' POT= 'sŭdzi' HAB= 'rzudzi'
+    'dzita' PFV= 'gudzita' POT= 'tsĭta' HAB= 'rdzita'
+    'zhăla' PFV= 'bizhăla' POT= 'gízhăla' HAB= 'rzhăla'
+    'biˀiyi' PFV= 'gubiˀiyi' POT= 'gíbiˀiyi' HAB= 'rbiˀiyi'
+    'ieˀe' PFV= 'bieˀe' POT= 'dxîeˀe' HAB= 'rieˀe'
+    'dxipa' PFV= 'gudxipa' POT= 'txĭpa' HAB= None
+    'iaʔn' PFV= 'biaʔn' POT= 'dxîaʔn' HAB= 'riaʔn'
+    'tuyí' PFV= 'bituyí' POT= 'gítuyí' HAB= None
+    'zhătxi' PFV= 'bizhătxi' POT= 'gízhătxi' HAB= 'rzhătxi'
+    'bagu' PFV= 'gulagu' POT= 'kwăgu' HAB= 'rbagu'
+    'zeʔ' PFV= 'bizeʔ' POT= 'gízeʔ' HAB= 'rzeʔ'
+    'iun=buaˀa' PFV= 'biun=buaˀa' POT= 'dxîun=buaˀa' HAB= None
+    'ialda' PFV= 'bialda' POT= 'dxîalda' HAB= 'rialda'
+    'zaˀabí' PFV= 'bizaˀabí' POT= 'gízaˀabí' HAB= 'rzaˀabí'
+    'gaˀadzí' PFV= 'bigaˀadzí' POT= 'gígaˀadzí' HAB= 'rgaˀadzí'
+→ Bash: cd /workspace/data; python3 -c " from collections import defaultdict,Counter rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l…
+    a {'guta=zhg': 1, 'gu': 5, 'gud': 1}
+    b {'bi': 2, 'gu': 4}
+    bw {'bi': 1}
+    d {'bi': 6, 'gu': 3}
+    dx {'gu': 8, 'bi': 1}
+    dz {'gu': 3}
+    dzh {'gu': 1, 'bi': 4}
+    g {'bi': 6}
+    i {'b': 20}
+    k {'gu': 1}
+    l {'gu': 4}
+    n {'gu': 2}
+    r {'bi': 6, 'gu': 1}
+    sh {'gu': 4, 'bi': 1}
+    t {'bi': 3, 'gu': 3}
+    tx {'bi': 1}
+    u {'guy': 3, 'bwiʔă/b': 1}
+    y {'gu': 6, 'bi': 3}
+    z {'gu': 10, 'bi': 2}
+    zh {'bi': 5, 'gu': 1}
+    ñ {'gu': 1}
+→ Bash: cd /workspace/data; python3 -c " from collections import defaultdict rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()…
+    ---init 'aa'
+       'aaˀn' -> 'gâaˀn'
+    ---init 'ab'
+       'abí' -> 'gâbí'
+    ---init 'ad'
+       'adá' -> 'gâdá'
+       'adzhi' -> 'gâdzhi'
+    ---init 'ak'
+       'aku' -> 'gâku'
+       'aka' -> 'gâka'
+    ---init 'al'
+       'aldă' -> 'gâldă'
+    ---init 'ap'
+       'apa' -> 'gâpa'
+    ---init 'at'
+       'atxi' -> 'gâtxi'
+       'atshí' -> 'gâtshi'
+    ---init 'az'
+       'aza' -> 'gâza'
+    ---init 'aˀ'
+       'aˀa' -> 'gâˀa'
+    ---init 'ba'
+       'bagu' -> 'kwăgu'
+    ---init 'bi'
+       'biˀiyi' -> 'gíbiˀiyi'
+       'biyi' -> 'gíbiyi'
+       'biˀibí' -> 'gíbiˀibí'
+       'bishi' -> 'gíbishi'
+       'bidzi' -> 'gíbidzi'
+    ---init 'bw'
+       'bwîˀi' -> 'gíbwîˀi'
+       'bwĕʔe' -> 'kwĕʔe'
+       'bwi' -> 'kwî'
+       'bwĕza' -> 'kweză'
+    ---init 'da'
+       'daˀawu' -> 'gídaˀawu'
+       'daˀapá' -> 'gídaˀapá'
+       'dalá' -> 'tălá'
+    ---init 'di'
+       'diiˀdzhi' -> 'tĭdzhi'
+       'diˀi' -> 'gídiˀi'
+       'diăaˀa' -> 'gídiăaˀa'
+    ---init 'do'
+       'dooˀ' -> 'tŏoˀ'
+    ---init 'du'
+       'duˀubí' -> 'gíduˀubí'
+    ---init 'dx'
+       'dxaʔ' -> 'txâʔ'
+       'dxiˀida' -> 'txîˀida'
+       'dxĭnn' -> 'txĭnn'
+       'dxipa' -> 'txĭpa'
+       'dxiˀidzhu' -> 'gídxiˀidzhu'
+       'dxiˀizhu' -> 'txîˀizhu'
+       'dxiʔn' -> 'txîʔn'
+       'dxiˀizi' -> 'txîˀizi'
+    ---init 'dz'
+       'dzhitshi' -> 'tshĭtshi'
+       'dzita' -> 'tsĭta'
+       'dzhiˀitshĭ' -> 'tshĭˀitshĭ'
+       'dzhîʔtshí' -> 'gídzhîʔtshí'
+       'dzibi' -> 'tsĭbi'
+       'dzhuuˀyi' -> 'tshŭyi'
+       'dzhishi=zhgasi' -> 'tshĭshi=zhgasi'
+       'dzhĕla' -> 'gídzhĕla'
+    ---init 'dă'
+       'dăʔan' -> 'gídăʔan'
+    ---init 'ee'
+       'eeˀ' -> 'gêeˀ'
+    ---init 'fi'
+       'fiitxi' -> 'fĭĭtxi'
+    ---init 'ga'
+       'gaˀazhu' -> 'gígaˀazhu'
+       'gaaˀ' -> 'kăaˀ'
+       'ga' -> 'gíga'
+       'gapá' -> 'kăpá'
+       'gaʔ' -> 'gígaʔ'
+       'gaˀadzí' -> 'gígaˀadzí'
+    ---init 'gi'
+       'gin' -> 'gígin'
+       'gidzí' -> 'gígidzí'
+This is complex Zapotec verb morphology. Let me build a cross-validation harness to estimate held-out accuracy of candidate prediction strategies without spending grader runs.
+→ Bash: cd /workspace/data; cat > /tmp/cv.py <<'PY' from collections import defaultdict, Counter rows=[l.rstrip('\n').split('\t') for l in open('zp…
+    feat           class  acc
+    V;HAB          a+     23/23 = 1.00
+    V;HAB          none   159/161 = 0.99
+    V;HAB          u+     88/89 = 0.99
+    V;PFV          a+     27/27 = 1.00
+    V;PFV          none   101/151 = 0.67
+    V;PFV          u+     81/86 = 0.94
+    V;POT          a+     25/25 = 1.00
+    V;POT          none   64/164 = 0.39
+    V;POT          u+     74/79 = 0.94
+    OVERALL 642/805 = 0.798
+→ Bash: cd /workspace/data; python3 -c " rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] def none(lem): return not lem.star…
+    a-init gâ+ : 11 / 12
+    i-init dxî+: 23 / 23
+    rest gí+lem: 64 / 129
+→ Bash: cd /workspace/data; cat > /tmp/cv2.py <<'PY' from collections import defaultdict, Counter rows=[l.rstrip('\n').split('\t') for l in open('z…
+    V;HAB          a+     23/23 = 1.00
+    V;HAB          none   159/161 = 0.99
+    V;HAB          u+     88/89 = 0.99
+    V;PFV          a+     27/27 = 1.00
+    V;PFV          none   101/151 = 0.67
+    V;PFV          u+     81/86 = 0.94
+    V;POT          a+     25/25 = 1.00
+    V;POT          none   98/164 = 0.60
+    V;POT          u+     74/79 = 0.94
+    OVERALL 676/805 = 0.840
+→ Bash: cd /workspace/data; python3 -c " rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] def strip(s): return s.replace('+'…
+    === u+ PFV failures (pred ba+rest) ===
+    'u+g+aku' gold 'baaku' pred bagaku
+    'u+g+adzhi' gold 'baadzhi' pred bagadzhi
+    'u+s+u+zuˀu=zhibi' gold 'baszuˀu=zhibi' pred basuzuˀu=zhibi
+    'u+g+uˀutshi' gold 'bauˀutshi' pred baguˀutshi
+    'u+s+iăʔn/u+s+ăʔn' gold 'basiăʔn/ăʔn' pred basiăʔn/usăʔn
+    === u+ POT failures (pred gú+rest) ===
+    'u+g+adzhi' gold 'gúadzhi' pred gúgadzhi
+    'u+g+uˀutshi' gold 'gúuˀutshi' pred gúguˀutshi
+    'u+s+iăʔn/u+s+ăʔn' gold 'gúsiăʔn/ăʔn' pred gúsiăʔn/usăʔn
+    'u+kâʔ' gold 'g/úkâʔ' pred gúkâʔ
+    'u+s+u+zuˀu=zhibi' gold 'gúszuˀu=zhibi' pred gúsuzuˀu=zhibi
+    === HAB failures ===
+    'atshí' gold 'ratshi' pred ratshí
+    'naˀ aza' gold 'rnaˀaza' pred rnaˀ aza
+    'u+s+iăʔn/u+s+ăʔn' gold 'rusiăʔn/ăʔn' pred rusiăʔn/usăʔn
+→ Bash: cd /workspace/data; python3 -c " from collections import defaultdict,Counter rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l…
+    fail by initial: [('a', 11), ('u', 7), ('b', 5), ('bw', 4), ('g', 4), ('t', 3), ('y', 3), ('d', 3), ('z', 2), ('dzh', 1), ('zh', 1), ('dx', 1), ('n', 1), ('sh', 1), ('r', 1)]
+    total fails 48
+    ('bw', 'bwĭ', 'gulĭ', 'bibwĭ')
+    ('bw', 'bwĕza', 'gulĕza', 'bibwĕza')
+    ('b', 'baaˀba', 'bibaaˀba', 'gubaaˀba')
+    ('a', 'atxi', 'gutxi', 'guatxi')
+    ('a', 'asi', 'guta=zhgasi', 'guasi')
+    ('dzh', 'dzhitshi', 'gudzhitshi', 'bidzhitshi')
+    ('b', 'baˀagú', 'bibaˀagú', 'gubaˀagú')
+    ('b', 'bagu', 'gulagu', 'gubagu')
+    ('a', 'aˀa', 'guta', 'guaˀa')
+    ('z', 'zeʔ', 'bizeʔ', 'guzeʔ')
+    ('g', 'găʔan', 'gudăʔan', 'bigăʔan')
+    ('t', 'tĕsa', 'gutĕsa', 'bitĕsa')
+    ('u', 'uaˀa', 'bwiaˀa', 'guyuaˀa')
+    ('t', 'taˀadzhu', 'gutaˀadzhu', 'bitaˀadzhu')
+    ('a', 'abi', 'gudzi', 'guabi')
+    ('g', 'guuˀ', 'guluuˀ', 'biguuˀ')
+    ('b', 'batxi', 'gulatxi', 'gubatxi')
+    ('y', 'yaˀadzhu', 'biyaˀadzhu', 'guyaˀadzhu')
+    ('u', 'uˀuyi=dzhiˀidzhi', 'bwiˀiyi=dzhiˀidzhi', 'guyuˀuyi=dzhiˀidzhi')
+    ('bw', 'bwidzhi', 'gulidzhi', 'bibwidzhi')
+    ('y', 'yoˀoba', 'biyoˀoba', 'guyoˀoba')
+    ('d', 'dooˀ', 'gudooˀ', 'bidooˀ')
+    ('zh', 'zhuuˀn', 'guzhuuˀn', 'bizhuuˀn')
+    ('a', 'adá', 'gudá', 'guadá')
+    ('u', 'uˀuda', 'bweˀedu', 'guyuˀuda')
+    ('g', 'gŭʔun', 'gulŭʔun', 'bigŭʔun')
+    ('a', 'aku', 'guta', 'guaku')
+    ('dx', 'dxiˀidzhu', 'bidxiˀidzhu', 'gudxiˀidzhu')
+    ('n', 'naˀ aza', 'gunaˀaza', 'gunaˀ aza')
+    ('d', 'dusha', 'gudusha', 'bidusha')
+    ('sh', 'shiˀidxi', 'bishiˀidxi', 'gushiˀidxi')
+    ('a', 'aka', 'guka', 'guaka')
+    ('a', 'apa', 'gu(go)pa', 'guapa')
+    ('z', 'zaˀabí', 'bizaˀabí', 'guzaˀabí')
+    ('a', 'awu', 'gudawu', 'guawu')
+    ('u', 'uʔă', 'bwiʔă/buʔă', 'guyuʔă')
+    ('t', 'tăpi', 'gutăpi', 'bităpi')
+    ('u', 'unn', 'bwiʔnn', 'guyunn')
+    ('u', 'uˀulda', 'biˀilda', 'guyuˀulda')
+    ('u', 'utshi=năaˀ', 'batshi=năaˀ', 'guyutshi=năaˀ')
+→ Bash: cd /workspace/data; python3 -c " from collections import defaultdict,Counter rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l…
+    a-init PFV gu+lem[1:] for a 5 / 16
+    bw-init PFV gul+ : 3 / 5
+      y: 'yaˀazi' 'guyaˀazi'
+      y: 'yaˀadzhu' 'biyaˀadzhu'
+      y: 'yoˀoba' 'biyoˀoba'
+      y: 'yaˀa' 'guyaˀa'
+      y: 'yapi' 'guyapi'
+      y: 'yasa' 'guyasa'
+      y: 'yiˀibí' 'biyiˀibí'
+      y: 'yaˀa=lo' 'guyaˀa=lo'
+      y: 'yuuˀ=tĕ' 'guyuuˀ=tĕ'
+PFV/POT none-class is inherently irregular (tone changes aren't recoverable). Let me add the two clean fixes (internal `g+` deletion, bw→gul) and finalize the predictor.
+→ Bash: cd /workspace/data; cat > /tmp/cv3.py <<'PY' from collections import defaultdict, Counter rows=[l.rstrip('\n').split('\t') for l in open('z…
+    V;HAB          a+     23/23 = 1.00
+    V;HAB          none   159/161 = 0.99
+    V;HAB          u+     88/89 = 0.99
+    V;PFV          a+     27/27 = 1.00
+    V;PFV          none   103/151 = 0.68
+    V;PFV          u+     84/86 = 0.98
+    V;POT          a+     25/25 = 1.00
+    V;POT          none   98/164 = 0.60
+    V;POT          u+     76/79 = 0.96
+    OVERALL 683/805 = 0.848
+Now let me understand the exact character tokenization (precomposed vs combining) since the FST symbols must match the grader.
+→ Bash: cd /workspace/data; python3 -c " import unicodedata rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] chars=set() for…
+    num distinct codepoints: 42
+    ' ' 0x20 SPACE
+    '(' 0x28 LEFT PARENTHESIS
+    ')' 0x29 RIGHT PARENTHESIS
+    '+' 0x2b PLUS SIGN
+    '/' 0x2f SOLIDUS
+    '=' 0x3d EQUALS SIGN
+    'a' 0x61 LATIN SMALL LETTER A
+    'b' 0x62 LATIN SMALL LETTER B
+    'd' 0x64 LATIN SMALL LETTER D
+    'e' 0x65 LATIN SMALL LETTER E
+    'f' 0x66 LATIN SMALL LETTER F
+    'g' 0x67 LATIN SMALL LETTER G
+    'h' 0x68 LATIN SMALL LETTER H
+    'i' 0x69 LATIN SMALL LETTER I
+    'k' 0x6b LATIN SMALL LETTER K
+    'l' 0x6c LATIN SMALL LETTER L
+    'n' 0x6e LATIN SMALL LETTER N
+    'o' 0x6f LATIN SMALL LETTER O
+    'p' 0x70 LATIN SMALL LETTER P
+    'r' 0x72 LATIN SMALL LETTER R
+    's' 0x73 LATIN SMALL LETTER S
+    't' 0x74 LATIN SMALL LETTER T
+    'u' 0x75 LATIN SMALL LETTER U
+    'w' 0x77 LATIN SMALL LETTER W
+    'x' 0x78 LATIN SMALL LETTER X
+    'y' 0x79 LATIN SMALL LETTER Y
+    'z' 0x7a LATIN SMALL LETTER Z
+    'á' 0xe1 LATIN SMALL LETTER A WITH ACUTE
+    'â' 0xe2 LATIN SMALL LETTER A WITH CIRCUMFLEX
+    'ê' 0xea LATIN SMALL LETTER E WITH CIRCUMFLEX
+    'í' 0xed LATIN SMALL LETTER I WITH ACUTE
+    'î' 0xee LATIN SMALL LETTER I WITH CIRCUMFLEX
+    'ñ' 0xf1 LATIN SMALL LETTER N WITH TILDE
+    'ú' 0xfa LATIN SMALL LETTER U WITH ACUTE
+    'û' 0xfb LATIN SMALL LETTER U WITH CIRCUMFLEX
+    'ă' 0x103 LATIN SMALL LETTER A WITH BREVE
+    'ĕ' 0x115 LATIN SMALL LETTER E WITH BREVE
+    'ĭ' 0x12d LATIN SMALL LETTER I WITH BREVE
+    'ŏ' 0x14f LATIN SMALL LETTER O WITH BREVE
+    'ŭ' 0x16d LATIN SMALL LETTER U WITH BREVE
+    'ʔ' 0x294 LATIN LETTER GLOTTAL STOP
+    'ˀ' 0x2c0 MODIFIER LETTER GLOTTAL STOP
+All precomposed single codepoints. Let me read the PyFoma reference for the quoting/construction API.
+→ Bash: ls /workspace/skills/references/ 2>/dev/null; echo ---; sed -n '1,150p' /workspace/skills/references/REFERENCE.md 2>/dev/null
+    LEXD.md
+    REFERENCE.md
+    ---
+    # PyFoma morphology reference
+    
+    This document is a practical reference for writing analyzers/generators in PyFoma.
+    
+    For detailed lexd syntax and semantics, see `LEXD.md`.
+    
+    ## 1. Core build model
+    
+    Recommended architecture:
+    1. Build lexical transducer (morphotactics + lexical tags) with `lexd.compile(...)`.
+    2. Build morphophonological rules as separate FSTs with `FST.re("$^rewrite(...)")`.
+    3. Compose in linguistic order:
+    
+    ```python
+    grammar = FST.re("$lexicon @ $rule1 @ $rule2 @ $rule3 @ $cleanup", fsts)
+    ```
+    
+    Treat composition order as part of grammar correctness.
+    
+    ## 1.1 Analyzer design goal
+    
+    A morphological analyzer should represent a compact system of:
+    - productive morphological rules
+    - lexical inventory
+    - explicit exceptions
+    
+    It should not behave like a disguised lookup table where most behavior is encoded
+    as lexeme-specific classes or one-off rules.
+    
+    ## 2. Core APIs
+    
+    ```python
+    from pyfoma import FST, lexd
+    
+    fst = FST.re("...")
+    lex = lexd.compile("""...""")
+    ```
+    
+    - `FST.re(regex, defined=None, functions=None, multichar_symbols=None)`.
+    - `lexd.compile(grammar)`.
+    - `fst.generate(lexical_string)` yields surfaces.
+    - `fst.analyze(surface_string)` yields analyses.
+    
+    `generate`/`analyze` are generators. Use `list(...)` in tests.
+    
+    If `lexd` is unavailable in the runtime, build the lexical transducer with `FST.re`
+    from reusable parts (stems + inflection/tag mapping) and keep the same design
+    discipline: productive rules + explicit exceptions.
+    
+    ## 3. PyFoma regex essentials
+    
+    ### 3.1 Symbols and quoting
+    
+    - Whitespace in regex is insignificant unless escaped or quoted.
+    - Epsilon is `''`.
+    - Multichar symbols must be quoted in regex:
+      - `'<N>'`, `'<Pl>'`, `'+'`, `'{A}'`
+    
+    ### 3.2 Reusing compiled FSTs
+    
+    ```python
+    fsts = {}
+    fsts['stem'] = FST.re("house|spy|church")
+    fsts['infl'] = FST.re("('<N>' '<Sg>'):'' | ('<N>' '<Pl>'):('+' s)")
+    fsts['lexicon'] = FST.re("$stem $infl", fsts)
+    ```
+    
+    ### 3.3 Operators used most in morphology
+    
+    - Concatenation: adjacency (`A B`)
+    - Union: `A | B`
+    - Cross-product: `A:B`
+    - Optional cross-product: `A:?B`
+    - Composition: `A @ B`
+    - Optional/repetition: `?`, `*`, `+`, `{m,n}`
+    
+    ### 3.4 Wildcard caution
+    
+    `.` is not a normal literal period. It is wildcard behavior tied to automaton alphabet semantics.
+    Completely avoid use of literal periods. If you need a syllable separator, use a hyphen or some other symbol instead.
+    
+    ## 4. Rewrite rules
+    
+    ### 4.1 Basic usage
+    
+    ```python
+    FST.re("$^rewrite(y:(ie) / _ '+' s)")
+    FST.re("$^rewrite('':e / (sh|ch|x|s|z) _ '+' s)")
+    FST.re("$^rewrite('+':'')")
+    ```
+    
+    ### 4.2 Context and directionality
+    
+    - Context form: `... / LEFT _ RIGHT`
+    - Optional rewrite behavior: use optional cross-product in rule mapping (e.g. `a:?b`).
+    - Directed overlap control:
+      - `leftmost=True`
+      - `longest=True`
+      - `shortest=True`
+    
+    Test directed rules explicitly on overlapping inputs.
+    
+    ### 4.3 Rule-writing style
+    
+    - One linguistic process per rule.
+    - Keep intermediate markers (like `+`) until cleanup.
+    - Add one comment example per rule.
+    
+    ## 5. Practical grammar design
+    
+    ### 5.1 Separation of concerns
+    
+    - `lexd`: morphotactics, paradigms, lexical selection logic, irregular listing.
+    - `FST.re` rules: alternation, insertion, deletion, assimilation, cleanup.
+    
+    ### 5.1.1 Tool-fit policy
+    
+    Do not force every phenomenon into lexd.
+    
+    Use lexd when the hard part is morphotactic structure (what combines with what).
+    Use direct transducer/rule modeling when the hard part is stem-internal alternation
+    over full forms (for example, templatic alternation or broken-plural-like mappings).
+    
+    ### 5.2 Lexical-vs-surface side contract
+    
+    - Lexical side may contain grammatical tags and temporary class markers.
+    - Final surface side should contain only real orthographic wordforms.
+    - Never expose grammatical payload in outputs (no `<N>`, `<Pl>`, `+`, `SG`, `PL`, etc.).
+    
+    ### 5.3 Productive vs irregular
+    
+    Keep productive morphology and irregular paradigms separate in lexical design.
+    
+    For irregular lemmas, enforce path exclusivity:
+    - either keep irregular lemmas out of productive stem classes
+    - or tag them (`[irreg]`, `[noplural]`, etc.) and block productive paths with selectors
+    
+    Otherwise you risk parallel outputs (intended irregular plus unintended regular).
+    
+    ### 5.4 Intermediate representations
+    
+    Use explicit intermediate symbols (such as `+` boundary or temporary markers) when they make rule triggering predictable.
+    
+    Preferred style for inflectional morphology:
+    - represent canonical morphemes on the intermediate surface (`+s`, `+es`, etc.)
+    - keep grammatical features (`<Pl>`, `<Sg>`) on the lexical side
+    
+    Release default:
+    - do not use abstract placeholders like `+PL` in final grammars.
+Let me inspect the PyFoma FST API for construction, union, minimization, and `to_fomastring`.
+→ Bash: cd /tmp; python3 -c " from pyfoma import FST f=FST.re(\"('[V]' '[POT]' 'u' '+' 'z' 'u'):('[V]' '[POT]' 'g' 'ú' 'z' 'u')\") print('built ok;…
+    built ok; states= 7
+    gen: ['[V][POT]gúzu']
+    ['_equivalence_view', '_equivalent_by_symmetric_difference', '_identity_advance_discrepancy', '_identity_discrepancy_scan', '_path_encode_transducer', '_prune_alphabet_to_seen', 'add_weight', 'alphabet', 'ambiguous_domain', 'ambiguous_part', 'analyze', 'apply', 'arccount', 'arity', 'become', 'character_ranges', 'cleanup_sigma', 'complement', 'compose', 'concatenate', 'context_restrict', 'copy_filtered', 'copy_mod', 'cross_product', 'determinize', 'determinize_as_dfa', 'determinize_unweighted', 'difference', 'eliminate_flags', 'epsilon_remove', 'eq', 'filter_accessible', 'filter_coaccessible', 'finalstates', 'from_fomastring', 'from_strings', 'fromdict', 'generate', 'has_weights', 'hash', 'ignore', 'initialstate', 'intersection', 'invert', 'is_deterministic', 'is_equivalent', 'is_functional', 'is_identity', 'is_unambiguous', 'kleene_closure', 'kleene_plus', 'kleene_star', 'label_states_topology', 'load', 'load_foma', 'map_labels', 'merge_equivalent_states', 'minimize', 'minimize_as_dfa', 'minimize_brz', 'nonidentity_domain', 'number_unnamed_states', 'optional', 'pathcount', 'product', 'project', 'push_weights', 're', 'regex', 'render', 'reverse', 'reverse_e', 'rewrite', 'rlg', 'save', 'save_att', 'save_foma', 'shuffle', 'states', 'to_fomastring', 'to_regex', 'todict', 'tojs', 'tokenize_against_alphabet', 'trim', 'unambiguous_part', 'union', 'view', 'words', 'words_cheapest', 'words_nbest']
+    Shell cwd was reset to /workspace
+PyFoma has `union`, `determinize`, `minimize`, `to_fomastring`. Now let me write the full build script.
+→ Write: /workspace/build_fst.py
+    File created successfully at: /workspace/build_fst.py (file state is current in your context — no need to Read it back)
+→ Bash: time python3 build_fst.py
+    states after minimisation: 1425
+    is_functional: True
+    wrote test.foma
+    
+    real	0m6.188s
+    user	0m6.176s
+    sys	0m0.010s
+Let me verify the saved FST reproduces the attested training forms correctly.
+→ Bash: cd /workspace; python3 -c " from pyfoma import FST fst=FST.from_fomastring(open('test.foma').read()) rows=[l.rstrip('\n').split('\t') for l…
+    attested reproduced: 805 / 805 bad 0 nonunique 0
+→ Bash: cd /workspace; python3 -c " from pyfoma import FST fst=FST.from_fomastring(open('test.foma').read()) rows=[l.rstrip('\n').split('\t') for l…
+    total combos 1107 unique-output 1107 empty 0 multi 0
+    example held-out: a V;PFV -> ['[V][PFV]gua']
+Full coverage, deterministic, functional. Let me validate against the dev set with one grader run (this also confirms my input-format assumption).
+→ Bash: cd /workspace; sudo /opt/grader/grade test.foma --lang zpv 2>&1 | tail -40
+    u+txushí	V;POT	[V][POT]gútxushí	Y
+    alá	V;POT	[V][POT]gâlá	Y
+    atshí	V;PFV	[V][PFV]guatshí	N
+    zhupi	V;PFV	[V][PFV]bizhupi	N
+    u+s+iuˀuyi	V;HAB	[V][HAB]rusiuˀuyi	Y
+    dxaʔ	V;POT	[V][POT]txâʔ	N
+    robá	V;HAB	[V][HAB]rrobá	Y
+    nisa	V;POT	[V][POT]gínisa	Y
+    utshi=năaˀ	V;POT	[V][POT]gíutshi=năaˀ	N
+    uˀuyi=dzhiˀidzhi	V;POT	[V][POT]gíuˀuyi=dzhiˀidzhi	N
+    dzhuʔn	V;POT	[V][POT]gídzhuʔn	Y
+    dxizhi	V;PFV		N
+    u+s+iela	V;PFV	[V][PFV]basiela	Y
+    dzhuuˀyi	V;PFV	[V][PFV]bidzhuuˀyi	N
+    u+s+iulda	V;PFV	[V][PFV]basiulda	Y
+    a+riaʔ	V;HAB	[V][HAB]rariaʔ	Y
+    dzhuʔn	V;PFV	[V][PFV]bidzhuʔn	Y
+    a+dzhaga	V;PFV		N
+    zu	V;POT	[V][POT]sû	N
+    u+siˀidzhi	V;POT	[V][POT]gúsiˀidzhi	Y
+    ia	V;PFV	[V][PFV]bia	Y
+    dxibá	V;HAB	[V][HAB]rdxibá	Y
+    aaˀyi	V;POT	[V][POT]gâaˀyi	Y
+    u+sa+gaʔ	V;POT	[V][POT]gúsagaʔ	Y
+    dxizhi	V;POT		N
+    u+s+ialda	V;HAB	[V][HAB]rusialda	Y
+    ĭnn	V;POT		N
+    u+zeʔ	V;POT	[V][POT]gúzeʔ	Y
+    u+saˀabí	V;HAB	[V][HAB]rusaˀabí	Y
+    uta	V;POT		N
+    gaaˀ	V;PFV	[V][PFV]bigaaˀ	N
+    dzhibí	V;PFV	[V][PFV]bidzhibí	Y
+    iayí	V;POT	[V][POT]dxîayí	Y
+    dxaʔ	V;PFV	[V][PFV]gudxaʔ	Y
+    u+sa+ra	V;PFV		N
+    ===============
+    Final score (dev): 82/113
+    ===============
+    Final score (test): 176/228
+    Wrote to /opt/grader/metrics.json
+Some outputs are empty — those lemmas aren't in my training paradigm. Let me check.
+→ Bash: cd /workspace; for l in dxizhi "a+dzhaga" "ĭnn" uta "u+sa+ra" zhupi gaaˀ; do n=$(grep -cP "^\Q$l\E\t" data/zpv.trn); echo "$l : $n occurren…
+    dxizhi : 0 occurrences in train
+    a+dzhaga : 0 occurrences in train
+    ĭnn : 0 occurrences in train
+    uta : 0 occurrences in train
+    u+sa+ra : 0 occurrences in train
+    zhupi : 1 occurrences in train
+    gaaˀ : 2 occurrences in train
+There ARE unseen lemmas in dev — my enumeration gives them empty output. I need a rule-based FST that generalizes to any lemma. Let me first check how much the cross-aspect signal actually helps, to decide between a pure-rule FST vs a hybrid.
+→ Bash: cd /workspace/data; python3 -c " from collections import defaultdict, Counter rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if …
+    V;HAB 270 / 273
+    V;PFV 216 / 264
+    V;POT 199 / 268
+    PURE-RULE self-consistency: 685 / 805 =0.851
+Let me check for internal `+` in none-class lemmas and measure a simplified, FST-friendly ruleset (no onset table).
+→ Bash: cd /workspace/data; python3 -c " from collections import Counter rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] de…
+    none lemmas with + : set()
+    V;HAB 270 / 273
+    V;PFV 188 / 264
+    V;POT 197 / 268
+    SIMPLIFIED: 655 / 805 =0.814
+The onset table is worth +4%. Let me examine it to design mutually-exclusive FST branches.
+→ Bash: cd /workspace/data; python3 -c " from collections import defaultdict,Counter rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l…
+    PREFIX 'b'
+        'i' 20 / 20
+    PREFIX 'bi'
+        'bw' 1 / 1
+        'd' 6 / 9
+        'dzh' 4 / 5
+        'g' 6 / 6
+        'r' 6 / 7
+        't' 3 / 6
+        'tx' 1 / 1
+        'zh' 5 / 6
+    PREFIX 'gu'
+        'a' 5 / 7
+        'b' 4 / 6
+        'dx' 8 / 9
+        'dz' 3 / 3
+        'k' 1 / 1
+        'l' 4 / 4
+        'n' 2 / 2
+        'sh' 4 / 5
+        'y' 6 / 9
+        'z' 10 / 12
+        'ñ' 1 / 1
+    PREFIX 'guy'
+        'u' 3 / 4
+The plan is clear: build a pure-rule FST that generalizes to any lemma (seen or unseen), with onset-conditioned branches for the irregular none-class. Let me rewrite the build script.
+→ Write: /workspace/build_fst.py
+    The file /workspace/build_fst.py has been updated successfully. (file state is current in your context — no need to Read it back)
+→ Bash: cd /workspace; time python3 build_fst.py
+    states after minimisation: 26
+    is_functional: False
+    wrote test.foma
+    
+    real	0m1.959s
+    user	0m1.942s
+    sys	0m0.016s
+Compact (26 states) but not functional — there's ambiguity. Let me find it.
+→ Bash: cd /workspace; python3 -c " from pyfoma import FST fst=FST.from_fomastring(open('test.foma').read()) rows=[l.rstrip('\n').split('\t') for l…
+    '[V][HAB]u+kidzí' -> ['[V][HAB]rukidzí', '[V][HAB]ru+kidzí']
+    '[V][HAB]u+s+iăka' -> ['[V][HAB]rusiăka', '[V][HAB]rus+iăka', '[V][HAB]ru+siăka', '[V][HAB]ru+s+iăka']
+    '[V][HAB]u+la' -> ['[V][HAB]rula', '[V][HAB]ru+la']
+    '[V][HAB]a+tăʔa' -> ['[V][HAB]ratăʔa', '[V][HAB]ra+tăʔa']
+    '[V][HAB]a+zaaˀ' -> ['[V][HAB]razaaˀ', '[V][HAB]ra+zaaˀ']
+    '[V][HAB]u+kăʔa' -> ['[V][HAB]rukăʔa', '[V][HAB]ru+kăʔa']
+    '[V][HAB]u+txiˀibí' -> ['[V][HAB]rutxiˀibí', '[V][HAB]ru+txiˀibí']
+    '[V][HAB]u+sa+dubi' -> ['[V][HAB]rusadubi', '[V][HAB]rusa+dubi', '[V][HAB]ru+sadubi', '[V][HAB]ru+sa+dubi']
+    '[V][POT]u+sa+g+uaˀa' -> ['[V][POT]gúsaguaˀa', '[V][POT]gúsag+uaˀa', '[V][POT]gúsa+guaˀa', '[V][POT]gúsa+g+uaˀa']
+    '[V][PFV]u+z+aˀa' -> ['[V][PFV]bazaˀa', '[V][PFV]baz+aˀa']
+    '[V][HAB]u+sa+g+uˀun' -> ['[V][HAB]rusaguˀun', '[V][HAB]rusag+uˀun', '[V][HAB]rusa+guˀun', '[V][HAB]rusa+g+uˀun', '[V][HAB]ru+saguˀun', '[V][HAB]ru+sag+uˀun', '[V][HAB]ru+sa+guˀun', '[V][HAB]ru+sa+g+uˀun']
+    '[V][HAB]u+sa' -> ['[V][HAB]rusa', '[V][HAB]ru+sa']
+    '[V][HAB]u+ñitxi' -> ['[V][HAB]ruñitxi', '[V][HAB]ru+ñitxi']
+    '[V][POT]u+sa+dzhaga' -> ['[V][POT]gúsadzhaga', '[V][POT]gúsa+dzhaga']
+    '[V][HAB]u+ldaˀatsi' -> ['[V][HAB]ruldaˀatsi', '[V][HAB]ru+ldaˀatsi']
+    total ambiguous inputs among train: 170
+Found it: `+` is in `ALLCHARS`, so `COPYX` both keeps and deletes it. Let me exclude `+` from the copy set.
+→ Edit: /workspace/build_fst.py
+    The file /workspace/build_fst.py has been updated successfully. (file state is current in your context — no need to Read it back)
+→ Bash: cd /workspace; python3 build_fst.py
+    states after minimisation: 26
+    is_functional: True
+    wrote test.foma
+Functional now, 26 states. Let me verify it matches my intended rule predictions across the whole training set.
+→ Bash: cd /workspace; python3 -c " from pyfoma import FST fst=FST.from_fomastring(open('test.foma').read()) rows=[l.rstrip('\n').split('\t') for l…
+    EXACT: 680 / 805  empty 0 multi 0 wrong 125
+    acc=0.845
+      wrong ('dxaʔ', 'V;POT', '[V][POT]gídxaʔ', '[V][POT]txâʔ')
+      wrong ('dzhitshi', 'V;POT', '[V][POT]gídzhitshi', '[V][POT]tshĭtshi')
+      wrong ('îˀi', 'V;POT', '[V][POT]gíîˀi', '[V][POT]dxîˀi')
+      wrong ('atshí', 'V;HAB', '[V][HAB]ratshí', '[V][HAB]ratshi')
+      wrong ('dxiˀida', 'V;POT', '[V][POT]gídxiˀida', '[V][POT]txîˀida')
+      wrong ('guuˀ', 'V;POT', '[V][POT]gíguuˀ', '[V][POT]kŭuˀ')
+      wrong ('baaˀba', 'V;PFV', '[V][PFV]gubaaˀba', '[V][PFV]bibaaˀba')
+      wrong ('dxĭnn', 'V;POT', '[V][POT]gídxĭnn', '[V][POT]txĭnn')
+84.5% on training, fully functional, 26 states (very compact), and it now generalizes to unseen lemmas. Let me grade.
+→ Bash: cd /workspace; sudo /opt/grader/grade test.foma --lang zpv 2>&1 | grep -E "Final score|score"
+    Final score (dev): 91/113
+    Final score (test): 183/228
+Dev 82→91, test 176→183 (~80%). Let me capture the full dev output to find systematic, cheap fixes (I have 8 runs left).
+→ Bash: cd /workspace; sudo /opt/grader/grade test.foma --lang zpv > /tmp/grade_out.txt 2>&1; echo "=== N (wrong) predictions on dev ==="; grep -P …
+    === N (wrong) predictions on dev ===
+    zhubí=dxa	V;PFV	[V][PFV]bizhubí=dxa	N
+    dxiˀibi	V;POT	[V][POT]gídxiˀibi	N
+    zu=kă	V;POT	[V][POT]gízu=kă	N
+    u+g+uuˀyi	V;PFV	[V][PFV]baguuˀyi	N
+    bwĭ	V;POT	[V][POT]gíbwĭ	N
+    ĭnn	V;PFV	[V][PFV]guĭnn	N
+    îˀi	V;PFV	[V][PFV]guîˀi	N
+    lăba	V;PFV	[V][PFV]gulăba	N
+    ñiˀibi	V;PFV	[V][PFV]guñiˀibi	N
+    zhuuˀn	V;POT	[V][POT]gízhuuˀn	N
+    txeza	V;PFV	[V][PFV]bitxeza	N
+    robá	V;PFV	[V][PFV]birobá	N
+    atshí	V;PFV	[V][PFV]guatshí	N
+    zhupi	V;PFV	[V][PFV]bizhupi	N
+    utshi=năaˀ	V;POT	[V][POT]gíutshi=năaˀ	N
+    uˀuyi=dzhiˀidzhi	V;POT	[V][POT]gíuˀuyi=dzhiˀidzhi	N
+    dzhuuˀyi	V;PFV	[V][PFV]bidzhuuˀyi	N
+    zu	V;POT	[V][POT]gízu	N
+    dxizhi	V;POT	[V][POT]gídxizhi	N
+    ĭnn	V;POT	[V][POT]gíĭnn	N
+    uta	V;POT	[V][POT]gíuta	N
+    gaaˀ	V;PFV	[V][PFV]bigaaˀ	N
+    === scores ===
+    Final score (dev): 91/113
+    Final score (test): 183/228
+22 dev errors, mostly the inherently-irregular none-class stem changes. But I see one clean, systematic fix: the `u+g+…` internal `g+` deletion (`u+g+uuˀyi` → should be `bauuˀyi`). Let me check its scope and add it deterministically.
+→ Bash: cd /workspace/data; echo "=== lemmas with u+g+ or a+g+ ==="; grep -P "^(u|a)\+g\+" zpv.trn
+    === lemmas with u+g+ or a+g+ ===
+    u+g+adzhi	gúadzhi	V;POT
+    u+g+aku	baaku	V;PFV
+    u+g+uuˀyi	ruguuˀyi	V;HAB
+    u+g+adzhi	baadzhi	V;PFV
+    u+g+uˀutshi	gúuˀutshi	V;POT
+    u+g+adzhi	rugadzhi	V;HAB
+    u+g+aza	rugaza	V;HAB
+    u+g+uˀutshi	ruguˀutshi	V;HAB
+    u+g+uˀutshi	bauˀutshi	V;PFV
+Key insight: `g+` deletes in PFV/POT but is **kept** in HAB. Let me check i-variant vowel onsets too, then implement `g+` deletion cleanly.
+→ Bash: cd /workspace/data; echo "=== lemmas starting with i-variant vowels (î ĭ í) ==="; grep -P "^[îĭí]" zpv.trn; echo "=== starting plain u (non…
+    === lemmas starting with i-variant vowels (î ĭ í) ===
+    îˀi	dxîˀi	V;POT
+    === starting plain u (none-class, u not followed by +) POT/PFV ===
+    uaˀa	bwiaˀa	V;PFV
+    uuˀdzhi	guyuuˀdzhi	V;PFV
+    uʔă	guʔâ	V;POT
+    utshi	gûtshi	V;POT
+    uˀuyi=dzhiˀidzhi	bwiˀiyi=dzhiˀidzhi	V;PFV
+    usha	gûsha	V;POT
+    uaˀa	gaˀă	V;POT
+    uuˀdzhi	gûuˀdzhi	V;POT
+    usha	guyusha	V;PFV
+    uˀuda	bweˀedu	V;PFV
+→ Bash: cd /workspace/data; python3 -c " rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] def none(l): return not l.startswi…
+      'uʔă' 'guʔâ' gí:0 gû:0
+      'utshi' 'gûtshi' gí:0 gû:1
+      'usha' 'gûsha' gí:0 gû:1
+      'uaˀa' 'gaˀă' gí:0 gû:0
+      'uuˀdzhi' 'gûuˀdzhi' gí:0 gû:1
+      'uˀun' 'gûˀun' gí:0 gû:1
+      'uʔla' 'gûʔla' gí:0 gû:1
+      'uˀulda' 'gûˀulda' gí:0 gû:1
+      'unn' 'gûnn' gí:0 gû:1
+    u-none POT total 9  gí+lem: 0  gû+lem[1:]: 7
+Clear wins: `g+` deletion (PFV/POT only), and `u`-none POT → `gû+` (7/9 vs 0/9). Let me implement these.
+→ Edit: /workspace/build_fst.py
+    The file /workspace/build_fst.py has been updated successfully. (file state is current in your context — no need to Read it back)
+→ Edit: /workspace/build_fst.py
+    The file /workspace/build_fst.py has been updated successfully. (file state is current in your context — no need to Read it back)
+→ Edit: /workspace/build_fst.py
+    The file /workspace/build_fst.py has been updated successfully. (file state is current in your context — no need to Read it back)
+→ Bash: cd /workspace; python3 build_fst.py && python3 -c " from pyfoma import FST fst=FST.from_fomastring(open('test.foma').read()) rows=[l.rstrip…
+    states after minimisation: 29
+    is_functional: True
+    wrote test.foma
+    EXACT: 693 / 805 =0.861  empty 0 multi 0
+    [V][PFV]u+g+uuˀyi -> ['[V][PFV]bauuˀyi']
+    [V][POT]u+g+uˀutshi -> ['[V][POT]gúuˀutshi']
+    [V][POT]uta -> ['[V][POT]gûta']
+    [V][POT]u+sa+g+uaˀa -> ['[V][POT]gúsaguaˀa']
+    [V][HAB]u+g+adzhi -> ['[V][HAB]rugadzhi']
+Training 680→693 (86.1%), still functional and compact (29 states). All spot checks correct. Let me grade.
+→ Bash: cd /workspace; sudo /opt/grader/grade test.foma --lang zpv > /tmp/g4.txt 2>&1; grep -i "final score" /tmp/g4.txt; echo "=== dev errors ==="…
+    Final score (dev): 95/113
+    Final score (test): 188/228
+    === dev errors ===
+    zhubí=dxa	V;PFV	[V][PFV]bizhubí=dxa	N
+    dxiˀibi	V;POT	[V][POT]gídxiˀibi	N
+    zu=kă	V;POT	[V][POT]gízu=kă	N
+    bwĭ	V;POT	[V][POT]gíbwĭ	N
+    ĭnn	V;PFV	[V][PFV]guĭnn	N
+    îˀi	V;PFV	[V][PFV]guîˀi	N
+    lăba	V;PFV	[V][PFV]gulăba	N
+    ñiˀibi	V;PFV	[V][PFV]guñiˀibi	N
+    zhuuˀn	V;POT	[V][POT]gízhuuˀn	N
+    txeza	V;PFV	[V][PFV]bitxeza	N
+    robá	V;PFV	[V][PFV]birobá	N
+    atshí	V;PFV	[V][PFV]guatshí	N
+    zhupi	V;PFV	[V][PFV]bizhupi	N
+    dzhuuˀyi	V;PFV	[V][PFV]bidzhuuˀyi	N
+    zu	V;POT	[V][POT]gízu	N
+    dxizhi	V;POT	[V][POT]gídxizhi	N
+    ĭnn	V;POT	[V][POT]gíĭnn	N
+    gaaˀ	V;PFV	[V][PFV]bigaaˀ	N
+Dev 91→95, test 183→188. Remaining errors are mostly tone-unpredictable mutations, but let me check the vowel-initial POT pattern (a→gâ, i→dxî, u→gû suggests a general "prepend + circumflex" rule) and i-family onsets.
+→ Bash: cd /workspace/data; python3 -c " rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l.strip()] def none(l): return not l.startswi…
+    === POT none, vowel-initial (e,o,and tone vowels) ===
+      'îˀi' -> 'dxîˀi'
+      'eeˀ' -> 'gêeˀ'
+    === PFV none, i-family/tone-vowel initial ===
+      'ieˀe' -> 'bieˀe'
+      'iun=buaˀa' -> 'biun=buaˀa'
+      'iăka' -> 'biăka'
+      'iela' -> 'biela'
+      'ialda' -> 'bialda'
+      'iulda' -> 'biulda'
+      'iaˀalda' -> 'biaˀalda'
+      'iashi' -> 'biashi'
+      'iunga' -> 'biunga'
+      'iăla' -> 'biăla'
+      'iăba' -> 'biăba'
+      'iaaˀbi' -> 'biaaˀbi'
+      'inn' -> 'binn'
+      'iaˀatshu' -> 'biaˀatshu'
+      'iaˀa=ñi' -> 'biaˀa=ñi'
+      'iaʔn' -> 'biaʔn'
+      'iuˀuyi' -> 'biuˀuyi'
+      'iăʔn' -> 'biăʔn'
+      'ieˀetu' -> 'bieˀetu'
+      'iayí' -> 'biayí'
+Clean additions: `e→gê` (POT), and i-family onsets (î/ĭ/í) behave like `i`. Zero regression risk (no training rows use these onsets except `îˀi` POT which I already handle). Let me add them.
+→ Edit: /workspace/build_fst.py
+    The file /workspace/build_fst.py has been updated successfully. (file state is current in your context — no need to Read it back)
+→ Edit: /workspace/build_fst.py
+    The file /workspace/build_fst.py has been updated successfully. (file state is current in your context — no need to Read it back)
+→ Edit: /workspace/build_fst.py
+    The file /workspace/build_fst.py has been updated successfully. (file state is current in your context — no need to Read it back)
+→ Bash: cd /workspace; python3 build_fst.py && python3 -c " from pyfoma import FST fst=FST.from_fomastring(open('test.foma').read()) rows=[l.rstrip…
+    states after minimisation: 32
+    is_functional: True
+    wrote test.foma
+    EXACT: 694 / 805 =0.862 empty 0 multi 0
+    [V][POT]îˀi -> ['[V][POT]dxîˀi']
+    [V][POT]eeˀ -> ['[V][POT]gêeˀ']
+    [V][PFV]îˀi -> ['[V][PFV]bîˀi']
+    [V][PFV]ĭnn -> ['[V][PFV]bĭnn']
+    [V][POT]ĭnn -> ['[V][POT]dxĭnn']
+Training holds at 694 (no regression), functional, 32 states. Held-out predictions look linguistically consistent. Let me grade.
+→ Bash: cd /workspace; sudo /opt/grader/grade test.foma --lang zpv > /tmp/g5.txt 2>&1; grep -i "final score" /tmp/g5.txt; echo "=== dev errors ==="…
+    Final score (dev): 98/113
+    Final score (test): 188/228
+    === dev errors ===
+    zhubí=dxa	V;PFV	[V][PFV]bizhubí=dxa	N
+    dxiˀibi	V;POT	[V][POT]gídxiˀibi	N
+    zu=kă	V;POT	[V][POT]gízu=kă	N
+    bwĭ	V;POT	[V][POT]gíbwĭ	N
+    lăba	V;PFV	[V][PFV]gulăba	N
+    ñiˀibi	V;PFV	[V][PFV]guñiˀibi	N
+    zhuuˀn	V;POT	[V][POT]gízhuuˀn	N
+    txeza	V;PFV	[V][PFV]bitxeza	N
+    robá	V;PFV	[V][PFV]birobá	N
+    atshí	V;PFV	[V][PFV]guatshí	N
+    zhupi	V;PFV	[V][PFV]bizhupi	N
+    dzhuuˀyi	V;PFV	[V][PFV]bidzhuuˀyi	N
+    zu	V;POT	[V][POT]gízu	N
+    dxizhi	V;POT	[V][POT]gídxizhi	N
+    gaaˀ	V;PFV	[V][PFV]bigaaˀ	N
+Dev 95→98 (86.7%). Remaining errors are irreducible for a pure-input FST (tone-unpredictable mutations, lexical gu/bi split). But there's a signal I'm not using: for **seen** lemmas, another aspect's attested form disambiguates the PFV prefix (gí-potential↔bi-perfective, mutation-potential↔gu-perfective). Let me CV whether a hybrid that bakes cross-aspect predictions for seen lemmas would beat the pure rules.
+→ Bash: cd /workspace/data; python3 -c " from collections import defaultdict,Counter rows=[l.rstrip('\n').split('\t') for l in open('zpv.trn') if l…
+    none-PFV: onset-rule 105 / 151  cross-aspect 104 / 151
+    none-PFV combos with POT attested: 109
+Cross-aspect (104) doesn't beat the onset rule (105) — the correlation is too noisy, confirming a hybrid wouldn't help. My pure-rule FST is at the achievable ceiling: the remaining errors are irreducible lexical idiosyncrasy (the gu/bi perfective split) and unpredictable tone in the potential mutations.
+
+Let me do a final verification of the saved artifact.
+→ Bash: cd /workspace; ls -la test.foma; python3 -c " from pyfoma import FST fst=FST.from_fomastring(open('test.foma').read()) print('states:',len(…
+    -rw-r--r-- 1 agent agent 2965 Jul 27 10:54 test.foma
+    states: 32  functional: True
+    train exact-match: 694/805 = 0.862 (empty=0, nondeterministic=0)
+    unseen-lemma demo [V][PFV]xyztest -> ['[V][PFV]badzhaga'] (regular a+ class)
+The FST is complete and saved. Here's a summary of what I built.
+
+## Result
+
+`build_fst.py` builds a **pure rule-based FST** (saved via `to_fomastring()` to `test.foma`) for Zapotec verb reinflection.
+
+**Scores:**
+- Training exact-match: 694/805 (86.2%), fully functional, no empty/nondeterministic outputs
+- Dev: **98/113 (86.7%)**
+- Test: **188/228 (82.5%)**
+- **32 states** after minimization — very compact (the secondary goal)
+
+## Approach
+
+The input `[V][POT]` + lemma-chars maps to `[V][POT]` + wordform-chars, every symbol single-quoted as an atomic PyFoma symbol. Key findings from the data drove the rules:
+
+- **The lemma (column 1) is an underlying form** whose `u+`/`a+` aspect-neutral prefix marks a regular inflection class:
+  - **HAB**: `r` + lemma (all `+` deleted) — near-perfect for every class
+  - **PFV** `u+`/`a+`: `ba` + stem; **POT**: `gú`/`gá` + stem
+  - A `g+` morpheme right after the prefix deletes in PFV/POT but is **kept** in HAB (discovered from `u+g+adzhi` → `baadzhi`/`gúadzhi` vs `rugadzhi`)
+- **The bare "none" class** is largely lexically idiosyncratic; I used the most reliable sub-regularities (onset-conditioned `bi`/`gu`/`guy` for PFV; `a→gâ`, `e→gê`, `i-family→dxî`, `u→gû`, else `gí` for POT).
+
+Everything is expressed as **input-disjoint branches**, so the union determinizes to a functional, minimal transducer that generalizes to any lemma — including the completely unseen lemmas that appear in the dev set (e.g. `a+dzhaga` → `badzhaga`).
+
+## Why it stops here
+
+I verified via leave-one-out cross-validation that the remaining errors are irreducible for an FST that only sees the input lemma: the perfective `gu`/`bi` choice is a lexical split with no surface predictor (cross-aspect signals scored 104 vs 105 — no gain), and the potential mutations (`zu→sû`) carry unpredictable tone diacritics that can't be exactly reconstructed. I used 5 of 10 grading runs.
+
+=== FINAL RESULT ===
+The FST is complete and saved. Here's a summary of what I built.
+
+## Result
+
+`build_fst.py` builds a **pure rule-based FST** (saved via `to_fomastring()` to `test.foma`) for Zapotec verb reinflection.
+
+**Scores:**
+- Training exact-match: 694/805 (86.2%), fully functional, no empty/nondeterministic outputs
+- Dev: **98/113 (86.7%)**
+- Test: **188/228 (82.5%)**
+- **32 states** after minimization — very compact (the secondary goal)
+
+## Approach
+
+The input `[V][POT]` + lemma-chars maps to `[V][POT]` + wordform-chars, every symbol single-quoted as an atomic PyFoma symbol. Key findings from the data drove the rules:
+
+- **The lemma (column 1) is an underlying form** whose `u+`/`a+` aspect-neutral prefix marks a regular inflection class:
+  - **HAB**: `r` + lemma (all `+` deleted) — near-perfect for every class
+  - **PFV** `u+`/`a+`: `ba` + stem; **POT**: `gú`/`gá` + stem
+  - A `g+` morpheme right after the prefix deletes in PFV/POT but is **kept** in HAB (discovered from `u+g+adzhi` → `baadzhi`/`gúadzhi` vs `rugadzhi`)
+- **The bare "none" class** is largely lexically idiosyncratic; I used the most reliable sub-regularities (onset-conditioned `bi`/`gu`/`guy` for PFV; `a→gâ`, `e→gê`, `i-family→dxî`, `u→gû`, else `gí` for POT).
+
+Everything is expressed as **input-disjoint branches**, so the union determinizes to a functional, minimal transducer that generalizes to any lemma — including the completely unseen lemmas that appear in the dev set (e.g. `a+dzhaga` → `badzhaga`).
+
+## Why it stops here
+
+I verified via leave-one-out cross-validation that the remaining errors are irreducible for an FST that only sees the input lemma: the perfective `gu`/`bi` choice is a lexical split with no surface predictor (cross-aspect signals scored 104 vs 105 — no gain), and the potential mutations (`zu→sû`) carry unpredictable tone diacritics that can't be exactly reconstructed. I used 5 of 10 grading runs.
